@@ -24,6 +24,19 @@
 		parent_nama: string | null;
 		expected_qty: number | null;
 		ledger_qty: number | null;
+		catatan_opname?: string | null;
+	}
+	/** Ringkasan per barang dari server: satu identitas bisa tersebar di beberapa rak. */
+	interface Barang {
+		identitas_barang_id: number;
+		nama_barang: string;
+		kode_item: string | null;
+		satuan: string | null;
+		kategori: Kategori;
+		stok_tersedia: number | null;
+		total_di_rak: number | null;
+		belum_teralokasi: number | null;
+		jumlah_rak: number;
 	}
 
 	const KATEGORI_LABEL: Record<Kategori, string> = {
@@ -87,23 +100,30 @@
 	let searching = $state(false);
 	let searchError = $state('');
 	let hits = $state<Hit[]>([]);
+	let barang = $state<Barang[]>([]);
 	let searched = $state(false);
 	let filter = $state<'semua' | Kategori>('semua');
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-	let hasRm = $derived(hits.some((h) => h.kategori === 'rm'));
+	let hasRm = $derived(barang.some((b) => b.kategori === 'rm'));
 	let chipOptions: Array<'semua' | Kategori> = $derived(
 		hasRm ? ['semua', 'fg', 'rm', 'lainnya'] : ['semua', 'fg', 'lainnya']
 	);
-	let filteredHits = $derived(
-		filter === 'semua' ? hits : hits.filter((h) => h.kategori === filter)
+	// Dikelompokkan per barang: header = total & rincian, baris = tiap rak (+ catatan rak).
+	let grup = $derived(
+		(filter === 'semua' ? barang : barang.filter((b) => b.kategori === filter)).map((b) => ({
+			b,
+			rak: hits.filter((h) => h.identitas_barang_id === b.identitas_barang_id)
+		}))
 	);
+	const fmt = (n: number | null) => (n == null ? '–' : String(Math.round(n * 1000) / 1000));
 
 	async function runSearch() {
 		const term = q.trim();
 		searchError = '';
 		if (term.length < 2) {
 			hits = [];
+			barang = [];
 			searched = false;
 			return;
 		}
@@ -113,10 +133,12 @@
 			const data = await res.json().catch(() => null);
 			if (!res.ok) throw new Error(data?.message || 'Pencarian gagal.');
 			hits = data.hits || [];
+			barang = data.barang || [];
 			searched = true;
 		} catch (e) {
 			searchError = e instanceof Error ? e.message : 'Pencarian gagal.';
 			hits = [];
+			barang = [];
 		} finally {
 			searching = false;
 		}
@@ -214,7 +236,7 @@
 					onkeydown={(e) => { if (e.key === 'Enter') { if (debounceTimer) clearTimeout(debounceTimer); runSearch(); } }}
 				/>
 				{#if q}
-					<button class="clear-btn" onclick={() => { q = ''; hits = []; searched = false; }} aria-label="Hapus pencarian">
+					<button class="clear-btn" onclick={() => { q = ''; hits = []; barang = []; searched = false; }} aria-label="Hapus pencarian">
 						<IconX size={16} />
 					</button>
 				{/if}
@@ -238,38 +260,53 @@
 		</div>
 	{:else if searchError}
 		<p class="err">{searchError}</p>
-	{:else if searched && filteredHits.length === 0}
+	{:else if searched && grup.length === 0}
 		<div class="empty">
 			<IconPackageOff size={28} />
-			<p>Tidak ada rak yang punya barang ini{filter !== 'semua' ? ` di kategori ${KATEGORI_LABEL[filter as Kategori]}` : ''}.</p>
+			<p>Tidak ada barang yang cocok{filter !== 'semua' ? ` di kategori ${KATEGORI_LABEL[filter as Kategori]}` : ''}.</p>
 		</div>
-	{:else if filteredHits.length > 0}
+	{:else if grup.length > 0}
 		<div class="list">
-			{#each filteredHits as h (h.gudang_id + '-' + h.identitas_barang_id)}
-				<button class="hit" onclick={() => goto(`/kiosk/cek-stok/${h.gudang_id}`)}>
-					<div class="hit-main">
+			{#each grup as { b, rak } (b.identitas_barang_id)}
+				<div class="grup">
+					<div class="grup-head">
 						<div class="hit-top">
-							<span class="hit-nama">{h.nama_barang}</span>
-							{#if h.kategori !== 'lainnya'}
-								<span class="cat-pill cat-pill--{h.kategori}">{KATEGORI_LABEL[h.kategori]}</span>
+							<span class="hit-nama">{b.nama_barang}</span>
+							{#if b.kategori !== 'lainnya'}
+								<span class="cat-pill cat-pill--{b.kategori}">{KATEGORI_LABEL[b.kategori]}</span>
 							{/if}
 						</div>
-						<div class="hit-meta">
-							{#if h.kode_item}<span class="hit-kode">{h.kode_item}</span>{/if}
-							<span class="hit-loc">
-								{h.rak_nama}{h.parent_nama ? ` · ${h.parent_nama}` : ''}
-							</span>
+						{#if b.kode_item}<span class="hit-kode">{b.kode_item}</span>{/if}
+						<div class="ringkas">
+							<span>Total <strong>{fmt(b.stok_tersedia)}</strong> {b.satuan || ''}</span>
+							<span>· di {b.jumlah_rak} rak{b.total_di_rak != null && b.jumlah_rak ? `: ${fmt(b.total_di_rak)}` : ''}</span>
+							{#if b.belum_teralokasi != null && Math.abs(b.belum_teralokasi) > 0.0001}
+								<span class="belum" title="Stok tercatat yang belum dipetakan ke rak mana pun (atau saldo rak melebihi total)">
+									· {b.belum_teralokasi > 0 ? 'belum di rak' : 'selisih rak'}: {fmt(b.belum_teralokasi)}
+								</span>
+							{/if}
 						</div>
 					</div>
-					<div class="hit-qty">
-						<span class="qty">{h.ledger_qty ?? '–'}</span>
-						<span class="sat">{h.satuan || ''}</span>
-						{#if h.expected_qty != null}
-							<span class="exp-hint">Rencana: {h.expected_qty}</span>
-						{/if}
-					</div>
-					<IconChevronRight size={18} class="hit-arrow" />
-				</button>
+					{#if rak.length === 0}
+						<p class="no-rak">Belum ditempatkan di rak mana pun.</p>
+					{/if}
+					{#each rak as h (h.gudang_id + '-' + h.identitas_barang_id)}
+						<button class="hit" onclick={() => goto(`/kiosk/cek-stok/${h.gudang_id}`)}>
+							<div class="hit-main">
+								<span class="hit-loc">{h.rak_nama}{h.parent_nama ? ` · ${h.parent_nama}` : ''}</span>
+								{#if h.catatan_opname}<span class="hit-catatan">📝 {h.catatan_opname}</span>{/if}
+							</div>
+							<div class="hit-qty">
+								<span class="qty">{h.ledger_qty ?? '–'}</span>
+								<span class="sat">{h.satuan || ''}</span>
+								{#if h.expected_qty != null}
+									<span class="exp-hint">Rencana: {h.expected_qty}</span>
+								{/if}
+							</div>
+							<IconChevronRight size={18} class="hit-arrow" />
+						</button>
+					{/each}
+				</div>
 			{/each}
 		</div>
 	{/if}
@@ -338,7 +375,14 @@
 		padding: 2rem 1rem; color: #94a3b8; text-align: center;
 	}
 	.empty p { margin: 0; font-size: 0.9rem; }
-	.list { display: flex; flex-direction: column; gap: 0.5rem; }
+	.list { display: flex; flex-direction: column; gap: 0.75rem; }
+	.grup { display: flex; flex-direction: column; gap: 0.35rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 0.6rem; }
+	.grup-head { display: flex; flex-direction: column; gap: 0.25rem; padding: 0 0.15rem 0.2rem; }
+	.ringkas { display: flex; flex-wrap: wrap; gap: 0.3rem; font-size: 0.8rem; color: #475569; }
+	.ringkas strong { color: #0f766e; }
+	.belum { color: #b45309; font-weight: 700; }
+	.no-rak { margin: 0; font-size: 0.8rem; color: #94a3b8; }
+	.hit-catatan { font-size: 0.78rem; font-weight: 700; color: #1e3a8a; overflow-wrap: anywhere; }
 	.hit {
 		display: flex; align-items: center; gap: 0.75rem; width: 100%; text-align: left;
 		background: white; border: 1px solid #e2e8f0; border-radius: 0.75rem;

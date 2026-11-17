@@ -84,6 +84,8 @@ export interface KioskAntrianItemLokasi {
 	/** File 06 §2.3 — saldo ledger barang ini DI RAK INI (bukan stok global), dipakai operator
 	 *  memilih dari rak mana barang diambil saat ada di > 1 rak. */
 	qty_tercatat?: number;
+	/** Catatan operator di rak ini (mis. "CUST : TCMP") — bantu memilih rak yang benar. */
+	catatan_opname?: string | null;
 }
 
 export interface KioskAntrianItem {
@@ -210,7 +212,7 @@ export async function getAntrianDetail(packingListId: number): Promise<KioskAntr
 			: Promise.resolve([]),
 		itemIds.length
 			? dget<any>(
-					`/items/gudang_item_placement?fields=identitas_barang_id,gudang_id&filter[identitas_barang_id][_in]=${itemIds.join(',')}&limit=-1`
+					`/items/gudang_item_placement?fields=identitas_barang_id,gudang_id,catatan_opname&filter[identitas_barang_id][_in]=${itemIds.join(',')}&limit=-1`
 				)
 			: Promise.resolve([])
 	]);
@@ -249,7 +251,8 @@ export async function getAntrianDetail(packingListId: number): Promise<KioskAntr
 			gudang_id: gId,
 			nama_rak: r.nama_gudang || `Rak #${gId}`,
 			kode_rak: r.kode_gudang || null,
-			qty_tercatat: ledgerByRak.get(gId)?.get(itemId) ?? 0
+			qty_tercatat: ledgerByRak.get(gId)?.get(itemId) ?? 0,
+			catatan_opname: p.catatan_opname || null
 		});
 	}
 
@@ -397,6 +400,8 @@ export interface KioskOpnameItemLokasi {
 	nama_rak: string;
 	kode_rak: string | null;
 	expected_qty?: number;
+	/** Catatan operator di rak ini (mis. "CUST : TCMP"). */
+	catatan_opname?: string | null;
 }
 
 export interface KioskOpnameItem {
@@ -415,7 +420,7 @@ export async function attachRackLocationsToOpnameItems(items: KioskOpnameItem[])
 	if (!items.length) return items;
 	const itemIds = items.map((i) => i.item_id);
 	const placements = await dget<any>(
-		`/items/gudang_item_placement?filter[identitas_barang_id][_in]=${itemIds.join(',')}&fields=id,gudang_id,identitas_barang_id,expected_qty&limit=-1`
+		`/items/gudang_item_placement?filter[identitas_barang_id][_in]=${itemIds.join(',')}&fields=id,gudang_id,identitas_barang_id,expected_qty,catatan_opname&limit=-1`
 	);
 	if (!placements.length) {
 		for (const it of items) it.lokasi_rak = [];
@@ -448,7 +453,8 @@ export async function attachRackLocationsToOpnameItems(items: KioskOpnameItem[])
 			gudang_id: gid,
 			nama_rak: g?.nama_gudang || `Rak #${gid}`,
 			kode_rak: g?.kode_gudang || null,
-			expected_qty: Number(p.expected_qty) || 0
+			expected_qty: Number(p.expected_qty) || 0,
+			catatan_opname: p.catatan_opname || null
 		});
 	}
 

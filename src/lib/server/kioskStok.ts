@@ -352,9 +352,64 @@ export interface KioskCariHit {
 	catatan_opname?: string | null;
 }
 
+/** Ringkasan satu barang di Cek Stok: total vs jumlah di rak (F3 — satu identitas, banyak rak). */
+export interface KioskCariBarangRingkas {
+	identitas_barang_id: number;
+	nama_barang: string;
+	kode_item: string | null;
+	satuan: string | null;
+	kategori: 'fg' | 'rm' | 'lainnya';
+	/** null = disembunyikan (barang sedang diopname blind) atau kosong. */
+	stok_tersedia: number | null;
+	total_di_rak: number | null;
+	/** stok_tersedia − total saldo di rak; > 0 berarti sebagian stok belum dipetakan ke rak. */
+	belum_teralokasi: number | null;
+	jumlah_rak: number;
+}
+
+/**
+ * Cari barang lintas rak: "barang X ada di rak mana saja + qty berapa" (hits per rak) +
+ * ringkasan per barang (total, di rak, belum teralokasi) — termasuk barang yang belum punya rak.
+ */
+export async function cariBarangLintasRakLengkap(
+	q: string,
+	limitItems = 25
+): Promise<{ hits: KioskCariHit[]; barang: KioskCariBarangRingkas[] }> {
+	const term = q.trim();
+	if (term.length < 2) return { hits: [], barang: [] };
+	const cfg = await getKategoriConfig();
+	const path = pathCariBarang(term, { fields: 'id,nama_barang_lengkap,kode_item,satuan,parent_category,stok_tersedia', limit: limitItems });
+	if (!path) return { hits: [], barang: [] };
+	const items = potongHalaman(await dget<any>(path), limitItems).rows;
+	if (!items.length) return { hits: [], barang: [] };
+	const [hits, blind] = await Promise.all([
+		cariBarangLintasRakDariItems(items, cfg),
+		itemBlindKiosk(items.map((i: any) => Number(i.id)), undefined)
+	]);
+	const barang = items.map((it: any) => {
+		const id = Number(it.id);
+		const rak = hits.filter((h) => h.identitas_barang_id === id);
+		const tersembunyi = blind.has(id);
+		const stok = !tersembunyi && it.stok_tersedia != null && it.stok_tersedia !== '' ? parseStok(it.stok_tersedia) : null;
+		const diRak = tersembunyi ? null : Math.round(rak.reduce((a, h) => a + (h.ledger_qty ?? 0), 0) * 10000) / 10000;
+		return {
+			identitas_barang_id: id,
+			nama_barang: it.nama_barang_lengkap || `#${id}`,
+			kode_item: it.kode_item || null,
+			satuan: it.satuan || null,
+			kategori: classify(normalizeParentCategory(it.parent_category), cfg),
+			stok_tersedia: stok,
+			total_di_rak: diRak,
+			belum_teralokasi: stok != null && diRak != null ? Math.round((stok - diRak) * 10000) / 10000 : null,
+			jumlah_rak: rak.length
+		};
+	});
+	return { hits, barang };
+}
+
 /**
  * Cari barang lintas rak: "barang X ada di rak mana saja + qty berapa".
- * q dicocokkan ke nama_barang_lengkap ATAU kode_item (icontains).
+ * Tiap kata wajib cocok (kioskCariBarang). Bentuk lama (hanya hits) — dipakai layar Transfer.
  */
 export async function cariBarangLintasRak(q: string, limitItems = 25): Promise<KioskCariHit[]> {
 	const term = q.trim();
@@ -365,6 +420,10 @@ export async function cariBarangLintasRak(q: string, limitItems = 25): Promise<K
 
 	const items = potongHalaman(await dget<any>(path), limitItems).rows;
 	if (!items.length) return [];
+	return cariBarangLintasRakDariItems(items, cfg);
+}
+
+async function cariBarangLintasRakDariItems(items: any[], cfg: KategoriConfig): Promise<KioskCariHit[]> {
 	const itemMap = new Map(items.map((i: any) => [i.id, i]));
 	const itemIds = items.map((i: any) => i.id);
 

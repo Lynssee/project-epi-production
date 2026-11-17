@@ -16,6 +16,8 @@
 		nama_rak: string;
 		kode_rak: string | null;
 		qty_tercatat?: number;
+		/** Catatan operator di rak ini, mis. "CUST : TCMP" — bantu memilih rak yang benar. */
+		catatan_opname?: string | null;
 	}
 
 	interface Item {
@@ -211,6 +213,7 @@
 							<IconMapPin size={13} class="loc-ic" />
 							<span class="loc-label">Ambil dari:</span>
 							<span class="loc-tag loc-tag--active">{it.lokasi_rak[0].nama_rak} ✓</span>
+							{#if it.lokasi_rak[0].catatan_opname}<span class="loc-catatan">📝 {it.lokasi_rak[0].catatan_opname}</span>{/if}
 						</div>
 					{:else if it.lokasi_rak && it.lokasi_rak.length > 1}
 						<div class="item-loc item-loc--pick">
@@ -225,6 +228,7 @@
 										onclick={() => { activeItemId = it.id; selectedRakId[it.id] = loc.gudang_id; itemError[it.id] = ''; }}
 									>
 										{loc.nama_rak}{loc.qty_tercatat != null ? ` (${loc.qty_tercatat})` : ''}
+										{#if loc.catatan_opname}<span class="loc-catatan">📝 {loc.catatan_opname}</span>{/if}
 									</button>
 								{/each}
 							</div>
@@ -289,6 +293,7 @@
 </div>
 
 <style>
+	.loc-catatan { display: block; font-size: 0.75rem; font-weight: 700; color: #1e3a8a; overflow-wrap: anywhere; }
 	.wrap { padding: 1rem 1.25rem 1.5rem; display: flex; flex-direction: column; gap: 1rem; width: 100%; max-width: 100%; box-sizing: border-box; min-height: 100%; }
 	.back { align-self: flex-start; display: flex; align-items: center; gap: 0.4rem; background: none; border: none; color: #475569; font-size: 0.95rem; font-weight: 600; cursor: pointer; padding: 0; }
 	.center { display: flex; justify-content: center; padding: 3rem; }

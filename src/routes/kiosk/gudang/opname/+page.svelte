@@ -44,6 +44,7 @@
 		nama_rak: string;
 		kode_rak: string | null;
 		expected_qty?: number;
+		catatan_opname?: string | null;
 	}
 
 	interface OItem {
@@ -248,7 +249,9 @@
 	function pick(it: OItem) {
 		picked = it;
 		fisik = null;
-		catatan = '';
+		// Opname per rak: catatan rak yang sudah ada (mis. "CUST : TCMP") ditampilkan & bisa diubah.
+		// Dikosongkan tidak menghapus catatan lama di rak.
+		catatan = (selectedRack && it.lokasi_rak?.find((l) => l.gudang_id === selectedRack!.id)?.catatan_opname) || '';
 		submitError = '';
 		result = null;
 		clientTxn = `kioskopname-${it.item_id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -455,7 +458,7 @@
 								{#if it.lokasi_rak && it.lokasi_rak.length > 0}
 									<span class="loc-summary">
 										<IconMapPin size={13} />
-										{it.lokasi_rak.map((l) => l.nama_rak).join(', ')}
+										{it.lokasi_rak.map((l) => (l.catatan_opname ? `${l.nama_rak} (📝 ${l.catatan_opname})` : l.nama_rak)).join(', ')}
 									</span>
 								{/if}
 							</div>
@@ -509,7 +512,7 @@
 										{#if it.lokasi_rak && it.lokasi_rak.length > 0}
 											<span class="loc-summary">
 												<IconMapPin size={13} />
-												{it.lokasi_rak.map((l) => l.nama_rak).join(', ')}
+												{it.lokasi_rak.map((l) => (l.catatan_opname ? `${l.nama_rak} (📝 ${l.catatan_opname})` : l.nama_rak)).join(', ')}
 											</span>
 										{:else}
 											<span class="loc-none">Belum di rak</span>
@@ -621,6 +624,7 @@
 								<div class="loc-badge">
 									<strong>{loc.nama_rak}</strong>
 									{#if loc.expected_qty}<span>(Rencana: {loc.expected_qty} {picked.satuan || ''})</span>{/if}
+									{#if loc.catatan_opname}<span class="loc-catatan">📝 {loc.catatan_opname}</span>{/if}
 								</div>
 							{/each}
 						</div>
@@ -1145,6 +1149,10 @@
 		font-size: 0.9rem;
 	}
 
+	.loc-catatan {
+		font-weight: 700;
+		color: #1e3a8a;
+	}
 	.muat-lagi {
 		display: block;
 		width: 100%;

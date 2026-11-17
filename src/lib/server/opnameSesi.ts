@@ -247,7 +247,7 @@ export async function masukkanKeSesiAktif(p: { itemId: number; rakId: number | n
  * Kiosk blind count (server-side): item yang punya baris di sesi `counting` ber-blind_count untuk (rak) ini TIDAK boleh
  * menerima stok sistem di layar kiosk. Mengembalikan set item_id yang harus di-blind. Mode legacy / tak ada sesi / gagal baca -> kosong.
  */
-export async function itemBlindKiosk(itemIds: number[], rakId: number | null): Promise<Set<number>> {
+export async function itemBlindKiosk(itemIds: number[], rakId: number | null | undefined): Promise<Set<number>> {
 	const out = new Set<number>();
 	if (!itemIds.length) return out;
 	try {
@@ -255,7 +255,8 @@ export async function itemBlindKiosk(itemIds: number[], rakId: number | null): P
 		if (!cfg.sessionMode) return out;
 		const sesi = await dget(`/items/${SESSION}?filter[status][_eq]=counting&filter[blind_count][_eq]=true&limit=50&fields=id`);
 		if (!sesi.length) return out;
-		const rakFilter = rakId ? `&filter[rak_id][_eq]=${rakId}` : `&filter[rak_id][_null]=true`;
+		// undefined = di rak mana pun (ringkasan total barang lintas rak); null = barang tanpa rak.
+		const rakFilter = rakId === undefined ? '' : rakId ? `&filter[rak_id][_eq]=${rakId}` : `&filter[rak_id][_null]=true`;
 		for (const part of chunk([...new Set(itemIds)])) {
 			const rows = await dget(
 				`/items/${LINE}?filter[session][_in]=${sesi.map((s) => s.id).join(',')}&filter[item_id][_in]=${part.join(',')}${rakFilter}&limit=-1&fields=item_id`
