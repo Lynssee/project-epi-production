@@ -59,14 +59,19 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 	}
 	if (url.endsWith('/51/barang-baru')) return { ok: true, status: 200, json: async () => ({ satuan: ['KG', 'LITER'] }) };
 	if (url.includes('/master-barang?')) return { ok: true, status: 200, json: async () => ({ hasil: [] }) };
-	if (url.includes('/barang?q=ungu')) return { ok: true, status: 200, json: async () => ({ hits: [] }) };
 	if (url.includes('/barang?q=')) {
+		// "ungu" & kode "OX-955" = barang yang belum terdaftar (tidak ada yang mirip).
+		const q = decodeURIComponent(url.split('/barang?q=')[1].split('&')[0]).toLowerCase();
+		if (q.includes('ungu') || q === 'ox-955') return { ok: true, status: 200, json: async () => ({ hits: [] }) };
+		const offset = Number(new URL(url, 'http://x').searchParams.get('offset') || 0);
+		const hit = (id: number, nama: string) => ({ identitas_barang_id: id, nama_barang: nama, kode_item: null, satuan: 'KG', kategori: 'fg', sudah_di_rak: false, rak_lain: [] });
 		return {
 			ok: true,
 			status: 200,
-			json: async () => ({
-				hits: [{ identitas_barang_id: 88, nama_barang: 'Foxafloor Pink', kode_item: null, satuan: 'KG', kategori: 'fg', sudah_di_rak: false, rak_lain: [] }]
-			})
+			json: async () =>
+				offset
+					? { hits: [hit(89, 'Foxafloor Pink Muda')], ada_lagi: false, offset_berikut: null }
+					: { hits: [{ ...hit(88, 'Foxafloor Pink'), catatan_rak: ['RAK A14: CUST : TCMP'] }], ada_lagi: true, offset_berikut: 1 }
 		};
 	}
 	if (url.endsWith('/51/placement') && init?.method === 'POST') {
@@ -235,7 +240,7 @@ describe('RakDetailPanel — pop-up sub rak', () => {
 		await klik('.sheet .sheet-btn--primary');
 
 		const body = kirimTambah();
-		expect(body.items).toEqual([{ item_id: 88, hitung_fisik: 321 }]);
+		expect(body.items).toEqual([{ item_id: 88, hitung_fisik: 321, catatan: null }]);
 		expect(body.items[0]).not.toHaveProperty('expected_qty');
 		expect(body.client_batch_id).toBeTruthy();
 		const hasil = box!.querySelector('.fisik-hasil')!.textContent!;
@@ -249,7 +254,7 @@ describe('RakDetailPanel — pop-up sub rak', () => {
 		expect(box!.querySelector('.sel-qty')).toBeNull();
 		expect(box!.querySelector('.sel-lock')!.textContent).toContain('Terkunci');
 		await klik('.sheet .sheet-btn--primary');
-		expect(kirimTambah().items).toEqual([{ item_id: 88, hitung_fisik: null }]);
+		expect(kirimTambah().items).toEqual([{ item_id: 88, hitung_fisik: null, catatan: null }]);
 		expect(box!.querySelector('.fisik-hasil')).toBeNull();
 	});
 
@@ -307,6 +312,56 @@ describe('RakDetailPanel — pop-up sub rak', () => {
 		await klik('.baru-dup .sheet-btn--primary');
 		expect(box!.querySelector('.sel-row')!.textContent).toContain('FOXAFLOOR SL OX-955 PINK');
 		expect((box!.querySelector('.sel-qty') as HTMLInputElement).value).toBe('5');
+	});
+
+	it('tambah item: catatan per barang ikut terkirim', async () => {
+		await render();
+		await bukaTinjauTambah();
+		await ketik('.sel-catatan', '  CUST : TCMP ');
+		await klik('.sheet .sheet-btn--primary');
+		expect(kirimTambah().items[0].catatan).toBe('CUST : TCMP');
+	});
+
+	it('hasil cari: catatan rak tampil & "Muat lebih banyak" menambah hasil berikutnya', async () => {
+		await render();
+		await bukaCari('pink');
+		expect(box!.querySelector('.hit-catatan')!.textContent).toContain('CUST : TCMP');
+		await klik('.muat-lagi');
+		const nama = [...box!.querySelectorAll('.hit .hit-nama')].map((e) => e.textContent);
+		expect(nama).toEqual(['Foxafloor Pink', 'Foxafloor Pink Muda']);
+		expect(fetchMock.mock.calls.some(([u]) => u.includes('/barang?q=pink&offset=1'))).toBe(true);
+		expect(box!.querySelector('.muat-lagi')).toBeNull();
+	});
+
+	it('barang baru mirip yang sudah ada: tawarkan "Pakai ini" dulu, TIDAK langsung membuat barang', async () => {
+		await render();
+		await bukaCari('ungu');
+		await klik('.baru-btn');
+		await ketik('#baru-produk', 'Foxafloor');
+		await ketik('#baru-warna', 'pink');
+		await ketik('#baru-fisik', '7');
+		await ketik('#baru-catatan', 'JTCC');
+		await klik('.baru-submit');
+		expect(kirimBaru()).toBeNull();
+		expect(box!.querySelector('.baru-dup')!.textContent).toContain('Foxafloor Pink');
+		await klik('.baru-dup .hit');
+		const row = box!.querySelector('.sel-row')!;
+		expect(row.textContent).toContain('Foxafloor Pink');
+		expect((row.querySelector('.sel-qty') as HTMLInputElement).value).toBe('7');
+		expect((row.querySelector('.sel-catatan') as HTMLInputElement).value).toBe('JTCC');
+	});
+
+	it('barang baru mirip tapi memang beda: "tetap daftarkan baru" mengirim pendaftaran + catatan', async () => {
+		await render();
+		await bukaCari('ungu');
+		await klik('.baru-btn');
+		await ketik('#baru-produk', 'Foxafloor');
+		await ketik('#baru-warna', 'pink');
+		await ketik('#baru-fisik', '7');
+		await ketik('#baru-catatan', 'JTCC');
+		await klik('.baru-submit');
+		await klik('.baru-dup .sheet-btn--secondary');
+		expect(kirimBaru()).toMatchObject({ nama_produk: 'Foxafloor', warna: 'pink', hitung_fisik: 7, catatan: 'JTCC' });
 	});
 
 	it('barang menunggu verifikasi diberi badge di kartu', async () => {

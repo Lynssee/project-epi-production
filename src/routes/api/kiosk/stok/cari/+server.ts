@@ -6,12 +6,14 @@
 import { json, error, type RequestHandler } from '@sveltejs/kit';
 import { requireKioskSession } from '$lib/server/kioskAuth';
 import { cariBarangLintasRak } from '$lib/server/kioskStok';
+import { readKioskCariLimit } from '$lib/server/kioskSettings';
 
 export const GET: RequestHandler = async (event) => {
 	requireKioskSession(event);
 	const q = (event.url.searchParams.get('q') || '').trim();
 	if (q.length < 2) throw error(400, 'Ketik minimal 2 huruf untuk mencari barang.');
 
-	const hits = await cariBarangLintasRak(q);
+	// Tiap kata wajib cocok, urutan bebas (kioskCariBarang); jumlah barang diatur admin.
+	const hits = await cariBarangLintasRak(q, await readKioskCariLimit());
 	return json({ q, hits });
 };

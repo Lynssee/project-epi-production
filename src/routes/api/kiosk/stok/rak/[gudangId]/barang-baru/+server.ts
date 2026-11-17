@@ -16,6 +16,7 @@ import { requireKioskSession } from '$lib/server/kioskAuth';
 import { requireKioskMenu } from '$lib/server/kioskMenuAccess';
 import { bolehAdjustRak } from '$lib/server/kioskGudang';
 import { tambahKeRakDanHitung } from '$lib/server/kioskHitungFisik';
+import { bersihkanCatatan } from '$lib/server/kioskOpnameJejak';
 import { buatBarangBaru, cariBarangSamaNama, rakitNamaBarang, readSatuanBarangBaru, normalNama } from '$lib/server/kioskBarangBaru';
 
 export const GET: RequestHandler = async (event) => {
@@ -138,7 +139,8 @@ export const POST: RequestHandler = async (event) => {
 			items: [{ item_id: barang.id, expected_qty: null, hitung_fisik: hitungFisik }],
 			actor: { karyawan_id: session.karyawanId, karyawan_nama: session.nama },
 			batch_id: String(body.client_batch_id || '').trim().slice(0, 80) || randomUUID(),
-			catatan: 'Hitung fisik barang baru (didaftarkan dari kiosk)'
+			label: 'Hitung fisik barang baru (didaftarkan dari kiosk)',
+			catatan: bersihkanCatatan(body.catatan)
 		});
 		if (!hasil.ok) throw new Error(hasil.error);
 		return json({ ...hasil, barang: barangOut });

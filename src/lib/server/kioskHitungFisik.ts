@@ -10,6 +10,7 @@
 import { directusServerJson } from '$lib/server/directus';
 import { adjustOpnameRak, bolehAdjustRak, type AdjustRakHasil } from '$lib/server/kioskGudang';
 import { masukkanKeSesiAktif } from '$lib/server/opnameSesi';
+import { bersihkanCatatan, simpanCatatanPlacement, tandaiOpnameBarang } from '$lib/server/kioskOpnameJejak';
 import { tambahPlacement, type KelolaRakActor } from '$lib/server/kioskStok';
 
 export type HitungFisikRakHasil =
@@ -22,7 +23,10 @@ export async function catatHitungFisikRak(input: {
 	placement_id: number;
 	item_id: number;
 	hitung_fisik: number;
+	/** Catatan operator (disimpan ke catatan_opname rak). */
 	catatan: string;
+	/** Label sistem untuk notes transaksi — tidak masuk catatan rak. */
+	label?: string;
 	client_txn_id: string;
 	karyawan_id: number;
 	karyawan_nama: string;
@@ -36,13 +40,26 @@ export async function catatHitungFisikRak(input: {
 		console.warn('[kioskHitungFisik] cek sesi opname gagal, pakai jalur langsung:', e);
 		return null;
 	});
-	if (masukSesi) return { ok: true, status: 'masuk_sesi', reference_no: masukSesi.kode };
+	if (masukSesi) {
+		// Stok baru berubah setelah review admin, tapi barangnya SUDAH dihitung fisik → tetap ditandai.
+		await tandaiOpnameBarang({
+			itemId: input.item_id,
+			rakId: input.gudang_id,
+			placementId: input.placement_id,
+			qty: input.hitung_fisik,
+			ref: `SESI ${masukSesi.kode}`,
+			catatan: input.catatan,
+			oleh: input.karyawan_nama
+		});
+		return { ok: true, status: 'masuk_sesi', reference_no: masukSesi.kode };
+	}
 
 	return adjustOpnameRak({
 		gudang_id: input.gudang_id,
 		placement_id: input.placement_id,
 		hitung_fisik: input.hitung_fisik,
 		catatan: input.catatan,
+		label: input.label,
 		client_txn_id: input.client_txn_id,
 		karyawan_id: input.karyawan_id,
 		karyawan_nama: input.karyawan_nama
@@ -86,14 +103,22 @@ export async function bolehHitungFisikDiRak(gudangId: number, karyawanId: number
  */
 export async function tambahKeRakDanHitung(input: {
 	gudang_id: number;
-	items: { item_id: number; expected_qty: number | null; hitung_fisik: number | null }[];
+	/** catatan = catatan operator per barang (mis. "CUST : TCMP"). */
+	items: { item_id: number; expected_qty: number | null; hitung_fisik: number | null; catatan?: string }[];
 	actor: KelolaRakActor;
 	batch_id: string;
+	/** Label sistem untuk notes transaksi. */
+	label?: string;
+	/** Catatan operator untuk barang yang tidak punya catatan sendiri. */
 	catatan?: string;
 }) {
 	const { gudang_id, actor, batch_id } = input;
 	const fisikById = new Map<number, number | null>();
-	for (const it of input.items) fisikById.set(it.item_id, it.hitung_fisik);
+	const catatanById = new Map<number, string>();
+	for (const it of input.items) {
+		fisikById.set(it.item_id, it.hitung_fisik);
+		catatanById.set(it.item_id, bersihkanCatatan(it.catatan) || bersihkanCatatan(input.catatan));
+	}
 
 	const result = await tambahPlacement({
 		gudang_id,
@@ -105,14 +130,20 @@ export async function tambahKeRakDanHitung(input: {
 	const hitung_fisik: HitungFisikBaris[] = [];
 	for (const d of result.ditambahkan) {
 		const fisik = fisikById.get(d.item_id);
-		if (fisik == null) continue;
+		if (fisik == null) {
+			// Tanpa hitung fisik: catatan operator tetap disimpan ke penempatan baru (non-fatal).
+			const c = catatanById.get(d.item_id);
+			if (c) await simpanCatatanPlacement(d.placement_id, c, actor.karyawan_nama, new Date().toISOString());
+			continue;
+		}
 		try {
 			const h = await catatHitungFisikRak({
 				gudang_id,
 				placement_id: d.placement_id,
 				item_id: d.item_id,
 				hitung_fisik: fisik,
-				catatan: input.catatan || 'Hitung fisik saat menambahkan barang ke rak',
+				catatan: catatanById.get(d.item_id) || '',
+				label: input.label || 'Hitung fisik saat menambahkan barang ke rak',
 				client_txn_id: `tambahrak-${gudang_id}-${batch_id}-${d.item_id}`,
 				karyawan_id: actor.karyawan_id,
 				karyawan_nama: actor.karyawan_nama

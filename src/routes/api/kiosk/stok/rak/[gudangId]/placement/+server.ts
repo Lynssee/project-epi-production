@@ -18,6 +18,7 @@ import { requireKioskSession } from '$lib/server/kioskAuth';
 import { requireKioskMenu } from '$lib/server/kioskMenuAccess';
 import { TAMBAH_PLACEMENT_MAX } from '$lib/server/kioskStok';
 import { bolehHitungFisikDiRak, tambahKeRakDanHitung, TAMBAH_HITUNG_FISIK_MAX } from '$lib/server/kioskHitungFisik';
+import { bersihkanCatatan } from '$lib/server/kioskOpnameJejak';
 
 function parseQty(raw: unknown, label: string): number | null {
 	if (raw === null || raw === undefined || raw === '') return null;
@@ -44,7 +45,8 @@ export const POST: RequestHandler = async (event) => {
 		return {
 			item_id,
 			expected_qty: parseQty(r?.expected_qty, 'Rencana qty'),
-			hitung_fisik: parseQty(r?.hitung_fisik, 'Hitung fisik')
+			hitung_fisik: parseQty(r?.hitung_fisik, 'Hitung fisik'),
+			catatan: bersihkanCatatan(r?.catatan)
 		};
 	});
 
@@ -78,7 +80,8 @@ export const POST: RequestHandler = async (event) => {
 			gudang_id: gudangId,
 			items,
 			actor: { karyawan_id: session.karyawanId, karyawan_nama: session.nama },
-			batch_id: String(body.client_batch_id || '').trim().slice(0, 80) || randomUUID()
+			batch_id: String(body.client_batch_id || '').trim().slice(0, 80) || randomUUID(),
+			catatan: bersihkanCatatan(body.catatan)
 		});
 	} catch (e) {
 		console.error('[api/kiosk/stok/placement] tambah gagal', e);

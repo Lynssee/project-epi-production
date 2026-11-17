@@ -9,7 +9,8 @@ import { directusServerJson } from '$lib/server/directus';
 export const KIOSK_SETTING_KEYS = [
 	'kiosk.session_timeout_minutes',
 	'kiosk.enabled',
-	'kiosk.session_timeout_per_menu'
+	'kiosk.session_timeout_per_menu',
+	'kiosk.cari_barang.limit'
 ] as const;
 
 const TTL_MS = 60 * 1000;
@@ -86,6 +87,17 @@ export async function readKioskSettings(): Promise<KioskSettings> {
 			: {};
 
 	return { timeoutMinutes, kioskEnabled, timeoutPerMenu };
+}
+
+export const CARI_LIMIT_DEFAULT = 50;
+
+/**
+ * Jumlah hasil per halaman pencarian barang di kiosk (system_settings `kiosk.cari_barang.limit`,
+ * diatur admin). Dibatasi 10–200 supaya satu ketikan tidak membebani server. Gagal baca → default.
+ */
+export async function readKioskCariLimit(): Promise<number> {
+	const n = Number(parseJson((await readRaw()).get('kiosk.cari_barang.limit')));
+	return Number.isFinite(n) && n > 0 ? Math.min(200, Math.max(10, Math.round(n))) : CARI_LIMIT_DEFAULT;
 }
 
 /** Hanya untuk test. */

@@ -18,7 +18,7 @@
 	import {
 		IconArrowLeft, IconLoader2, IconPhone, IconRefresh, IconArrowsExchange,
 		IconQrcode, IconX, IconCircleCheck, IconClock, IconAlertTriangle, IconSearch, IconExternalLink,
-		IconSettings, IconPlus, IconTrash, IconCheck, IconChevronRight, IconLock
+		IconSettings, IconPlus, IconTrash, IconCheck, IconChevronRight, IconLock, IconNote
 	} from '@tabler/icons-svelte';
 
 	type Kategori = 'fg' | 'rm' | 'lainnya';
@@ -39,6 +39,9 @@
 		jumlah_lokasi: number | null;
 		terakhir_update: string | null;
 		perlu_verifikasi?: boolean;
+		catatan_opname?: string | null;
+		catatan_opname_oleh?: string | null;
+		catatan_opname_at?: string | null;
 	}
 	interface Pic { id: number; nama_karyawan: string; no_hp: string | null; }
 	interface SubRak { id: number; kode_gudang: string | null; nama_gudang: string; jenis: string | null; jumlah_item: number | null; }
@@ -301,7 +304,8 @@
 	function openAdjust(p: Placement) {
 		adjustFor = p;
 		adjustFisik = null;
-		adjustCatatan = '';
+		// Catatan rak yang sudah ada ditampilkan & bisa diubah; dikosongkan TIDAK menghapusnya.
+		adjustCatatan = p.catatan_opname || '';
 		adjustError = '';
 		adjustHasil = null;
 		adjustTxnId = `adjustrak-${gudangId}-${p.placement_id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -390,8 +394,12 @@
 		kategori: Kategori;
 		sudah_di_rak: boolean;
 		rak_lain: string[];
+		catatan_rak?: string[];
 	}
 	let showTambah = $state(false);
+	// Halaman hasil pencarian berikutnya (null = tidak ada lagi).
+	let tambahOffsetBerikut = $state<number | null>(null);
+	let tambahMuatLagi = $state(false);
 	let tambahQ = $state('');
 	let tambahHits = $state<BarangHit[]>([]);
 	let tambahSearching = $state(false);
@@ -400,7 +408,7 @@
 	// Revisi Nov 2026: kolom kanan = HITUNG FISIK (bukan lagi Rencana qty). Diisi → setelah barang
 	// ditempatkan, server langsung mencatatnya ke stok lewat jalur yang sama dengan "Input Hitung
 	// Fisik". Dikunci bila operator bukan PIC rak / tanpa akses Hitung Stok (detail.boleh_adjust).
-	let tambahSel = $state<{ hit: BarangHit; fisik: number | null }[]>([]);
+	let tambahSel = $state<{ hit: BarangHit; fisik: number | null; catatan: string }[]>([]);
 	interface FisikHasilBaris {
 		item_id: number;
 		nama: string;
@@ -414,7 +422,7 @@
 	let tambahFisikHasil = $state<FisikHasilBaris[]>([]);
 	const MAX_FISIK = 20;
 	const bolehFisik = $derived(Boolean(detail?.boleh_adjust));
-	async function isiFisikTambah(s: { hit: BarangHit; fisik: number | null }) {
+	async function isiFisikTambah(s: { hit: BarangHit; fisik: number | null; catatan: string }) {
 		const satuan = s.hit.satuan || '';
 		const hasil = await openKioskNumpad({
 			judul: `Hitung Fisik — ${s.hit.nama_barang}`,
@@ -448,6 +456,7 @@
 		showTambah = true;
 		tambahQ = '';
 		tambahHits = [];
+		tambahOffsetBerikut = null;
 		tambahSearchError = '';
 		tambahSel = [];
 		tambahStep = 'cari';
@@ -466,26 +475,42 @@
 		const q = tambahQ.trim();
 		if (q.length < 2) {
 			tambahHits = [];
+			tambahOffsetBerikut = null;
 			tambahSearchError = '';
 			return;
 		}
 		searchTimer = setTimeout(() => cariBarang(q), 350);
 	}
-	async function cariBarang(q: string) {
-		const seq = ++searchSeq;
-		tambahSearching = true;
+	async function cariBarang(q: string, offset = 0) {
+		const seq = offset ? searchSeq : ++searchSeq;
+		if (offset) tambahMuatLagi = true;
+		else tambahSearching = true;
 		tambahSearchError = '';
 		try {
-			const res = await fetch(`/api/kiosk/stok/rak/${gudangId}/barang?q=${encodeURIComponent(q)}`);
+			const res = await fetch(`/api/kiosk/stok/rak/${gudangId}/barang?q=${encodeURIComponent(q)}${offset ? `&offset=${offset}` : ''}`);
 			const data = await res.json().catch(() => null);
 			if (seq !== searchSeq) return;
 			if (!res.ok) throw new Error(data?.message || `Gagal mencari (${res.status}).`);
-			tambahHits = data.hits || [];
+			const baru: BarangHit[] = data.hits || [];
+			if (offset) {
+				const ada = new Set(tambahHits.map((h) => h.identitas_barang_id));
+				tambahHits = [...tambahHits, ...baru.filter((h) => !ada.has(h.identitas_barang_id))];
+			} else {
+				tambahHits = baru;
+			}
+			tambahOffsetBerikut = data.ada_lagi ? Number(data.offset_berikut) : null;
 		} catch (e) {
 			if (seq === searchSeq) tambahSearchError = e instanceof Error ? e.message : 'Gagal mencari.';
 		} finally {
-			if (seq === searchSeq) tambahSearching = false;
+			if (seq === searchSeq) {
+				tambahSearching = false;
+				tambahMuatLagi = false;
+			}
 		}
+	}
+	function muatLagiBarang() {
+		const q = tambahQ.trim();
+		if (q.length >= 2 && tambahOffsetBerikut != null && !tambahMuatLagi) cariBarang(q, tambahOffsetBerikut);
 	}
 	function toggleBarang(h: BarangHit) {
 		if (h.sudah_di_rak) return;
@@ -495,61 +520,81 @@
 		} else if (tambahSel.length >= MAX_TAMBAH) {
 			tambahError = `Maksimal ${MAX_TAMBAH} barang sekali tambah. Simpan dulu, lalu lanjut.`;
 		} else {
-			tambahSel = [...tambahSel, { hit: h, fisik: null }];
+			tambahSel = [...tambahSel, { hit: h, fisik: null, catatan: '' }];
 		}
 	}
 	function pilihSemuaHasil() {
 		const bisa = tambahHits.filter((h) => !h.sudah_di_rak && !isSel(h.identitas_barang_id));
 		const ruang = MAX_TAMBAH - tambahSel.length;
-		tambahSel = [...tambahSel, ...bisa.slice(0, ruang).map((hit) => ({ hit, fisik: null }))];
+		tambahSel = [...tambahSel, ...bisa.slice(0, ruang).map((hit) => ({ hit, fisik: null, catatan: '' }))];
 		if (bisa.length > ruang) tambahError = `Maksimal ${MAX_TAMBAH} barang sekali tambah.`;
 	}
 	function hapusSel(id: number) {
 		tambahSel = tambahSel.filter((s) => s.hit.identitas_barang_id !== id);
 		if (!tambahSel.length) tambahStep = 'cari';
 	}
+	let tambahProgres = $state('');
+	/**
+	 * Simpan bertahap: server menerima maks. MAX_FISIK barang per kiriman (tiap hitung fisik ±7 call
+	 * Directus), jadi pilihan dipecah per MAX_FISIK dan dikirim berurutan. Bagian yang sudah tersimpan
+	 * dikeluarkan dari pilihan; bila satu bagian gagal, sisanya tetap tercentang untuk dicoba lagi
+	 * (barang yang sudah ditempatkan otomatis "Dilewati" → stok tidak tercatat dobel).
+	 */
 	async function submitTambah() {
-		if (!tambahSel.length) return;
+		if (!tambahSel.length || tambahSaving) return;
 		// bind:value pada input number memberi null saat dikosongkan; buang sisa nilai bila tidak berhak.
 		const sel = tambahSel.map((s) => ({ ...s, fisik: bolehFisik && s.fisik != null && String(s.fisik) !== '' ? Number(s.fisik) : null }));
 		if (sel.some((s) => s.fisik != null && (!Number.isFinite(s.fisik) || s.fisik < 0))) {
 			tambahError = 'Hitung fisik wajib angka 0 atau lebih.';
 			return;
 		}
-		const jumlahFisik = sel.filter((s) => s.fisik != null).length;
-		if (jumlahFisik > MAX_FISIK) {
-			tambahError = `Maksimal ${MAX_FISIK} barang dengan hitung fisik sekali simpan. Simpan dulu, lalu lanjut.`;
-			return;
-		}
 		const satuanById = new Map(sel.map((s) => [s.hit.identitas_barang_id, s.hit.satuan || '']));
+		const bagian: (typeof sel)[] = [];
+		for (let i = 0; i < sel.length; i += MAX_FISIK) bagian.push(sel.slice(i, i + MAX_FISIK));
+
 		tambahSaving = true;
 		tambahError = '';
+		tambahOk = '';
+		tambahSkip = [];
+		tambahFisikHasil = [];
+		const masuk = new Set<number>();
+		const tersimpan = new Set<number>();
 		try {
-			const res = await fetch(`/api/kiosk/stok/rak/${gudangId}/placement`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					client_batch_id: `${gudangId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-					items: sel.map((s) => ({ item_id: s.hit.identitas_barang_id, hitung_fisik: s.fisik }))
-				})
-			});
-			const data = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(data?.message || `Gagal menambahkan (${res.status}).`);
-			const masuk = new Set<number>((data.ditambahkan || []).map((d: any) => Number(d.item_id)));
-			tambahHits = tambahHits.map((h) => (masuk.has(h.identitas_barang_id) ? { ...h, sudah_di_rak: true } : h));
-			tambahOk = masuk.size ? `${masuk.size} barang ditambahkan ke rak ini.` : '';
-			tambahSkip = (data.dilewati || []).map((d: any) => ({ nama: d.nama, alasan: d.alasan }));
-			tambahFisikHasil = (data.hitung_fisik || []).map((h: FisikHasilBaris) => ({
-				...h,
-				_satuan: satuanById.get(Number(h.item_id)) || ''
-			}));
-			tambahSel = [];
-			tambahStep = 'cari';
-			setelahUbah();
+			for (const [i, part] of bagian.entries()) {
+				tambahProgres = bagian.length > 1 ? `(bagian ${i + 1}/${bagian.length})` : '';
+				const res = await fetch(`/api/kiosk/stok/rak/${gudangId}/placement`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						client_batch_id: `${gudangId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+						items: part.map((s) => ({ item_id: s.hit.identitas_barang_id, hitung_fisik: s.fisik, catatan: s.catatan.trim() || null }))
+					})
+				});
+				const data = await res.json().catch(() => null);
+				if (!res.ok) {
+					throw new Error(
+						(data?.message || `Gagal menambahkan (${res.status}).`) +
+							(tersimpan.size ? ` ${tersimpan.size} barang sebelumnya sudah tersimpan; sisanya masih tercentang — coba simpan lagi.` : '')
+					);
+				}
+				for (const d of data.ditambahkan || []) masuk.add(Number(d.item_id));
+				for (const s of part) tersimpan.add(s.hit.identitas_barang_id);
+				tambahSkip = [...tambahSkip, ...(data.dilewati || []).map((d: any) => ({ nama: d.nama, alasan: d.alasan }))];
+				tambahFisikHasil = [
+					...tambahFisikHasil,
+					...(data.hitung_fisik || []).map((h: FisikHasilBaris) => ({ ...h, _satuan: satuanById.get(Number(h.item_id)) || '' }))
+				];
+			}
 		} catch (e) {
 			tambahError = e instanceof Error ? e.message : 'Gagal menambahkan.';
 		} finally {
+			tambahHits = tambahHits.map((h) => (masuk.has(h.identitas_barang_id) ? { ...h, sudah_di_rak: true } : h));
+			tambahOk = masuk.size ? `${masuk.size} barang ditambahkan ke rak ini.` : '';
+			tambahSel = tambahSel.filter((s) => !tersimpan.has(s.hit.identitas_barang_id));
+			if (!tambahSel.length) tambahStep = 'cari';
 			tambahSaving = false;
+			tambahProgres = '';
+			if (tersimpan.size) setelahUbah();
 		}
 	}
 
@@ -560,11 +605,17 @@
 	let baruWarna = $state('');
 	let baruSatuan = $state('');
 	let baruFisik = $state<number | null>(null);
+	let baruCatatan = $state('');
 	let baruSatuanList = $state<string[]>([]);
 	let baruSaran = $state<{ produk: string[]; warna: string[] }>({ produk: [], warna: [] });
 	let baruSaving = $state(false);
 	let baruError = $state('');
 	let baruDup = $state<{ identitas_barang_id: number; nama_barang: string; satuan: string | null } | null>(null);
+	// Cegah identitas dobel: sebelum membuat barang baru, tampilkan barang yang MIRIP (tiap kata cocok).
+	// Operator memilih "Pakai barang ini" atau sengaja "Tetap daftarkan baru".
+	let baruMirip = $state<BarangHit[]>([]);
+	let baruMiripLewati = $state(false);
+	let baruMiripCek = $state(false);
 	let saranTimer: ReturnType<typeof setTimeout> | undefined;
 	let saranSeq = 0;
 	const baruNama = $derived(`${baruProduk} ${baruWarna}`.replace(/\s+/g, ' ').trim().toUpperCase());
@@ -573,8 +624,11 @@
 		baruProduk = tambahQ.trim().toUpperCase();
 		baruWarna = '';
 		baruFisik = null;
+		baruCatatan = '';
 		baruError = '';
 		baruDup = null;
+		baruMirip = [];
+		baruMiripLewati = false;
 		baruSaran = { produk: [], warna: [] };
 		tambahStep = 'baru';
 		if (!baruSatuanList.length) {
@@ -590,6 +644,8 @@
 	}
 	function onBaruInput(jenis: 'produk' | 'warna') {
 		baruDup = null;
+		baruMirip = [];
+		baruMiripLewati = false;
 		clearTimeout(saranTimer);
 		const q = (jenis === 'produk' ? baruProduk : baruWarna).trim();
 		if (q.length < 2) {
@@ -615,6 +671,8 @@
 		else baruWarna = nama;
 		baruSaran = { ...baruSaran, [jenis]: [] };
 		baruDup = null;
+		baruMirip = [];
+		baruMiripLewati = false;
 	}
 	async function isiFisikBaru() {
 		const hasil = await openKioskNumpad({
@@ -633,12 +691,42 @@
 				...tambahSel,
 				{
 					hit: { identitas_barang_id: d.identitas_barang_id, nama_barang: d.nama_barang, kode_item: null, satuan: d.satuan, kategori: 'lainnya', sudah_di_rak: false, rak_lain: [] },
-					fisik: bolehFisik && baruFisik != null && String(baruFisik) !== '' ? Number(baruFisik) : null
+					fisik: bolehFisik && baruFisik != null && String(baruFisik) !== '' ? Number(baruFisik) : null,
+					catatan: baruCatatan
 				}
 			];
 		}
 		baruDup = null;
 		tambahStep = 'tinjau';
+	}
+	/** Barang terdaftar yang mirip nama barang baru. Semua kata dulu; bila nihil, cukup kata ber-angka (kode produk, mis. OX-955). */
+	async function cariMirip(nama: string): Promise<BarangHit[]> {
+		const kata = nama.split(/\s+/).filter(Boolean);
+		const kode = kata.filter((k) => /\d/.test(k));
+		for (const q of [kata.join(' '), kode.length && kode.length < kata.length ? kode.join(' ') : '']) {
+			if (q.trim().length < 2) continue;
+			const res = await fetch(`/api/kiosk/stok/rak/${gudangId}/barang?q=${encodeURIComponent(q)}`);
+			const data = await res.json().catch(() => null);
+			if (!res.ok) throw new Error(data?.message || `Gagal memeriksa barang mirip (${res.status}).`);
+			if (data?.hits?.length) return (data.hits as BarangHit[]).slice(0, 8);
+		}
+		return [];
+	}
+	function pakaiBarangMirip(h: BarangHit) {
+		if (h.sudah_di_rak) return;
+		if (!isSel(h.identitas_barang_id)) {
+			tambahSel = [
+				...tambahSel,
+				{ hit: h, fisik: bolehFisik && baruFisik != null && String(baruFisik) !== '' ? Number(baruFisik) : null, catatan: baruCatatan }
+			];
+		}
+		baruMirip = [];
+		tambahStep = 'tinjau';
+	}
+	function tetapDaftarkanBaru() {
+		baruMiripLewati = true;
+		baruMirip = [];
+		submitBaru();
 	}
 	async function submitBaru() {
 		if (baruSaving) return;
@@ -650,6 +738,21 @@
 		const fisik = bolehFisik && baruFisik != null && String(baruFisik) !== '' ? Number(baruFisik) : null;
 		if (bolehFisik && fisik == null) return void (baruError = 'Isi hitung fisik (jumlah barang di rak ini). Isi 0 bila memang kosong.');
 		if (fisik != null && (!Number.isFinite(fisik) || fisik < 0)) return void (baruError = 'Hitung fisik wajib angka 0 atau lebih.');
+		if (!baruMiripLewati) {
+			baruMiripCek = true;
+			try {
+				const mirip = await cariMirip(baruNama);
+				if (mirip.length) {
+					baruMirip = mirip;
+					return;
+				}
+			} catch (e) {
+				// Pemeriksaan gagal: jangan diam-diam membuat barang — minta operator mencoba lagi.
+				return void (baruError = e instanceof Error ? e.message : 'Gagal memeriksa barang mirip. Coba lagi.');
+			} finally {
+				baruMiripCek = false;
+			}
+		}
 		baruSaving = true;
 		try {
 			const res = await fetch(`/api/kiosk/stok/rak/${gudangId}/barang-baru`, {
@@ -660,6 +763,7 @@
 					warna: baruWarna,
 					satuan: baruSatuan,
 					hitung_fisik: fisik,
+					catatan: baruCatatan.trim() || null,
 					client_batch_id: `${gudangId}-baru-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 				})
 			});
@@ -832,6 +936,12 @@
 								{/if}
 							</div>
 							{#if p.kode_item}<span class="kode">{p.kode_item}</span>{/if}
+							{#if p.catatan_opname}
+								<span
+									class="catatan-rak"
+									title={[p.catatan_opname_oleh, p.catatan_opname_at ? fmtWaktu(p.catatan_opname_at) : ''].filter(Boolean).join(' · ')}
+								><IconNote size={13} /> {p.catatan_opname}</span>
+							{/if}
 							{#if hintTampil(expiryHints[p.identitas_barang_id])}
 								{@const ex = hintTampil(expiryHints[p.identitas_barang_id])!}
 								<div style="margin:4px 0">
@@ -1198,6 +1308,15 @@
 							<div class="sel-info">
 								<span class="hit-nama">{s.hit.nama_barang}</span>
 								<span class="hit-meta">{s.hit.kode_item || ''}{s.hit.satuan ? ` · ${s.hit.satuan}` : ''}</span>
+								<input
+									class="sel-catatan"
+									type="text"
+									maxlength="500"
+									placeholder="Catatan (opsional), mis. CUST : TCMP"
+									aria-label="Catatan {s.hit.nama_barang}"
+									bind:value={s.catatan}
+									disabled={tambahSaving}
+								/>
 							</div>
 							{#if bolehFisik}
 								<input
@@ -1235,6 +1354,7 @@
 						<IconPlus size={16} />
 						{#if tambahSaving}
 							{tambahSel.some((x) => x.fisik != null && String(x.fisik) !== '') && bolehFisik ? 'Menyimpan & mencatat stok…' : 'Menyimpan…'}
+							{tambahProgres}
 						{:else}
 							Tambahkan {tambahSel.length} barang
 						{/if}
@@ -1280,8 +1400,35 @@
 						<p class="sheet-hint sheet-hint--lock"><IconLock size={14} /> Hitung fisik khusus PIC rak / akses Hitung Stok. Barang tetap bisa didaftarkan; minta PIC rak mengisi hitung fisiknya.</p>
 					{/if}
 
+					<label class="sheet-label" for="baru-catatan">Catatan (opsional)</label>
+					<input id="baru-catatan" type="text" maxlength="500" placeholder="mis. CUST : TCMP" bind:value={baruCatatan} disabled={baruSaving} autocomplete="off" />
+
 					{#if baruNama}<p class="baru-preview">Nama barang: <strong>{baruNama}</strong></p>{/if}
 				</div>
+				{#if baruMirip.length}
+					<div class="baru-dup">
+						<p><IconAlertTriangle size={14} /> <strong>Barang mirip sudah terdaftar.</strong> Pakai salah satu supaya identitas tidak dobel — satu barang boleh ada di beberapa rak.</p>
+						<div class="hit-list">
+							{#each baruMirip as h (h.identitas_barang_id)}
+								<button class="hit" type="button" disabled={h.sudah_di_rak} onclick={() => pakaiBarangMirip(h)}>
+									<span class="hit-body">
+										<span class="hit-nama">{h.nama_barang}</span>
+										<span class="hit-meta">{h.kode_item || ''}{h.satuan ? ` · ${h.satuan}` : ''}</span>
+										{#if h.sudah_di_rak}
+											<span class="hit-badge hit-badge--in">Sudah di rak ini — pakai "Input Hitung Fisik" di kartunya</span>
+										{:else if h.rak_lain.length}
+											<span class="hit-badge">Juga di: {h.rak_lain.slice(0, 3).join(', ')}</span>
+										{/if}
+									</span>
+									{#if !h.sudah_di_rak}<span class="hit-badge hit-badge--in">Pakai ini</span>{/if}
+								</button>
+							{/each}
+						</div>
+						<button class="sheet-btn sheet-btn--secondary" type="button" onclick={tetapDaftarkanBaru} disabled={baruSaving}>
+							Bukan yang ini — tetap daftarkan barang baru
+						</button>
+					</div>
+				{/if}
 				{#if baruDup}
 					<div class="baru-dup">
 						<p><IconAlertTriangle size={14} /> <strong>{baruDup.nama_barang}</strong> sudah terdaftar. Pakai barang ini supaya tidak dobel.</p>
@@ -1291,8 +1438,8 @@
 				{#if baruError}<p class="sheet-err">{baruError}</p>{/if}
 				<div class="sheet-actions">
 					<button class="sheet-btn sheet-btn--secondary" onclick={() => (tambahStep = 'cari')} disabled={baruSaving}>Kembali cari</button>
-					<button class="sheet-btn sheet-btn--primary baru-submit" onclick={submitBaru} disabled={baruSaving}>
-						<IconPlus size={16} /> {baruSaving ? 'Menyimpan…' : 'Daftarkan & tambahkan'}
+					<button class="sheet-btn sheet-btn--primary baru-submit" onclick={submitBaru} disabled={baruSaving || baruMiripCek}>
+						<IconPlus size={16} /> {baruSaving ? 'Menyimpan…' : baruMiripCek ? 'Memeriksa barang mirip…' : 'Daftarkan & tambahkan'}
 					</button>
 				</div>
 			{:else}
@@ -1319,7 +1466,7 @@
 					<!-- svelte-ignore a11y_autofocus -->
 					<input
 						type="text"
-						placeholder="Cari nama atau kode barang…"
+						placeholder="Cari nama/kode, mis. OX-955 dark green"
 						bind:value={tambahQ}
 						oninput={onTambahInput}
 						autofocus
@@ -1331,7 +1478,7 @@
 				{:else if tambahQ.trim().length >= 2 && !tambahSearching && tambahHits.length === 0}
 					<p class="sheet-hint">Tidak ada barang yang cocok dengan "{tambahQ}".</p>
 				{:else if tambahQ.trim().length < 2}
-					<p class="sheet-hint">Ketik minimal 2 huruf. Ketuk barang untuk mencentang — bisa pilih banyak, juga dari pencarian berbeda.</p>
+					<p class="sheet-hint">Ketik minimal 2 huruf. Beberapa kata boleh, urutan bebas (mis. "foxafloor white"). Ketuk barang untuk mencentang — bisa pilih banyak, juga dari pencarian berbeda.</p>
 				{/if}
 				{#if tambahQ.trim().length >= 2 && !tambahSearching && !tambahSearchError}
 					<button class="baru-btn" type="button" onclick={openBaru}>
@@ -1358,10 +1505,18 @@
 								{:else if h.rak_lain.length}
 									<span class="hit-badge">Juga di: {h.rak_lain.slice(0, 3).join(', ')}{h.rak_lain.length > 3 ? ` +${h.rak_lain.length - 3}` : ''}</span>
 								{/if}
+								{#each (h.catatan_rak || []).slice(0, 2) as c (c)}
+									<span class="hit-catatan">📝 {c}</span>
+								{/each}
 							</span>
 						</button>
 					{/each}
 				</div>
+				{#if tambahOffsetBerikut != null && !tambahSearching}
+					<button class="muat-lagi" type="button" onclick={muatLagiBarang} disabled={tambahMuatLagi}>
+						{tambahMuatLagi ? 'Memuat…' : `Muat lebih banyak (sudah tampil ${tambahHits.length})`}
+					</button>
+				{/if}
 				{#if tambahError}<p class="sheet-err">{tambahError}</p>{/if}
 				{#if tambahSel.length}
 					<div class="sel-footer">
@@ -1531,6 +1686,10 @@
 	.baru-preview { margin: 0.5rem 0 0; font-size: 0.85rem; color: #334155; background: #f1f5f9; border-radius: 0.45rem; padding: 0.45rem 0.6rem; }
 	.baru-dup { display: flex; flex-direction: column; gap: 0.5rem; background: #fffbeb; color: #92400e; border-radius: 0.5rem; padding: 0.6rem 0.75rem; margin-top: 0.5rem; }
 	.baru-dup p { margin: 0; display: flex; gap: 0.35rem; align-items: flex-start; font-size: 0.88rem; }
+	.catatan-rak { display: inline-flex; align-items: flex-start; gap: 0.3rem; margin: 0.15rem 0 0.25rem; font-size: 0.8rem; font-weight: 700; color: #1e3a8a; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 0.15rem 0.5rem; max-width: 100%; overflow-wrap: anywhere; }
+	.sel-catatan { margin-top: 0.3rem; width: 100%; font-size: 0.8rem; padding: 0.3rem 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; }
+	.hit-catatan { font-size: 0.72rem; font-weight: 700; color: #1e3a8a; }
+	.muat-lagi { width: 100%; margin: 0.4rem 0; padding: 0.5rem; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px dashed #5eead4; border-radius: 8px; }
 	.badge-verif { display: inline-flex; align-items: center; gap: 0.2rem; font-size: 0.68rem; font-weight: 800; color: #92400e; background: #fef3c7; border-radius: 4px; padding: 0.1rem 0.4rem; margin-left: 0.35rem; vertical-align: middle; }
 	.fisik-hasil { list-style: none; margin: 0 0 0.5rem; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 	.fisik-hasil__row { display: flex; gap: 0.4rem; align-items: flex-start; font-size: 0.85rem; color: #166534; background: #f0fdf4; border-radius: 0.45rem; padding: 0.4rem 0.6rem; }

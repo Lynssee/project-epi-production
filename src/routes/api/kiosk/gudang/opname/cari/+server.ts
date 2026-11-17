@@ -11,6 +11,8 @@ import {
 	readGudangHqGate
 } from '$lib/server/kioskGudang';
 import { anotasiBlindKiosk } from '$lib/server/opnameSesi';
+import { readKioskCariLimit } from '$lib/server/kioskSettings';
+import { parseOffset } from '$lib/server/kioskCariBarang';
 
 export const GET: RequestHandler = async (event) => {
 	requireKioskSession(event);
@@ -47,11 +49,15 @@ export const GET: RequestHandler = async (event) => {
 		return json({ type: 'search', q, items: [], gate: gateInfo });
 	}
 
-	const items = await searchItemsForOpname(q);
+	// Tiap kata wajib cocok (urutan bebas); ?offset= untuk "Muat lebih banyak".
+	const offset = parseOffset(event.url.searchParams.get('offset'));
+	const { items, ada_lagi } = await searchItemsForOpname(q, await readKioskCariLimit(), offset);
 	return json({
 		type: 'search',
 		q,
 		items: await anotasiBlindKiosk(items, null),
+		ada_lagi,
+		offset_berikut: ada_lagi ? offset + items.length : null,
 		gate: gateInfo
 	});
 };

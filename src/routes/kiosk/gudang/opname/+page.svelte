@@ -69,6 +69,9 @@
 	let searching = $state(false);
 	let searchError = $state('');
 	let results = $state<OItem[]>([]);
+	// Offset halaman hasil pencarian berikutnya (null = tidak ada lagi / bukan mode cari).
+	let offsetBerikut = $state<number | null>(null);
+	let muatLagi = $state(false);
 	let recommendations = $state<OItem[]>([]);
 	let loadingRecs = $state(false);
 	let gate = $state<GateInfo>({ toleransi_pct: 0, wajib_approval: true });
@@ -117,28 +120,55 @@
 		}
 	}
 
+	let cariSeq = 0;
 	async function runSearch() {
 		const term = q.trim();
 		searchError = '';
 		selectedRack = null;
+		offsetBerikut = null;
 
 		if (!term) {
 			results = [];
 			return;
 		}
 
+		const seq = ++cariSeq;
 		searching = true;
 		try {
 			const res = await fetch(`/api/kiosk/gudang/opname/cari?q=${encodeURIComponent(term)}`);
 			const data = await res.json().catch(() => null);
+			if (seq !== cariSeq) return;
 			if (!res.ok) throw new Error(data?.message || 'Pencarian gagal.');
 			if (data?.gate) gate = data.gate;
 			results = data.items || [];
+			offsetBerikut = data.ada_lagi ? Number(data.offset_berikut) : null;
 		} catch (e) {
+			if (seq !== cariSeq) return;
 			searchError = e instanceof Error ? e.message : 'Pencarian gagal.';
 			results = [];
 		} finally {
-			searching = false;
+			if (seq === cariSeq) searching = false;
+		}
+	}
+
+	/** Halaman hasil berikutnya — ditambahkan di bawah hasil yang sudah tampil. */
+	async function muatLagiHasil() {
+		const term = q.trim();
+		if (!term || offsetBerikut == null || muatLagi) return;
+		const seq = cariSeq;
+		muatLagi = true;
+		try {
+			const res = await fetch(`/api/kiosk/gudang/opname/cari?q=${encodeURIComponent(term)}&offset=${offsetBerikut}`);
+			const data = await res.json().catch(() => null);
+			if (seq !== cariSeq) return;
+			if (!res.ok) throw new Error(data?.message || 'Gagal memuat hasil berikutnya.');
+			const ada = new Set(results.map((r) => r.item_id));
+			results = [...results, ...((data.items || []) as OItem[]).filter((r) => !ada.has(r.item_id))];
+			offsetBerikut = data.ada_lagi ? Number(data.offset_berikut) : null;
+		} catch (e) {
+			if (seq === cariSeq) searchError = e instanceof Error ? e.message : 'Gagal memuat hasil berikutnya.';
+		} finally {
+			muatLagi = false;
 		}
 	}
 
@@ -150,6 +180,7 @@
 	function clearSearch() {
 		q = '';
 		results = [];
+		offsetBerikut = null;
 		selectedRack = null;
 		searchError = '';
 	}
@@ -159,6 +190,7 @@
 		searchError = '';
 		q = '';
 		results = [];
+		offsetBerikut = null;
 		try {
 			const res = await fetch(`/api/kiosk/gudang/opname/cari?gudang_id=${gudangId}`);
 			const data = await res.json().catch(() => null);
@@ -435,6 +467,11 @@
 					</button>
 				{/each}
 			</div>
+			{#if offsetBerikut != null && !selectedRack}
+				<button class="btn-subtle muat-lagi" onclick={muatLagiHasil} disabled={muatLagi}>
+					{muatLagi ? 'Memuat…' : `Muat lebih banyak (sudah tampil ${results.length})`}
+				</button>
+			{/if}
 		{:else if q.trim().length > 0}
 			<div class="empty-state">
 				<p>Tidak ada barang ditemukan untuk kata kunci <strong>"{q}"</strong>.</p>
@@ -1108,6 +1145,11 @@
 		font-size: 0.9rem;
 	}
 
+	.muat-lagi {
+		display: block;
+		width: 100%;
+		margin-top: 0.6rem;
+	}
 	.btn-subtle {
 		margin-top: 0.5rem;
 		background: #f1f5f9;

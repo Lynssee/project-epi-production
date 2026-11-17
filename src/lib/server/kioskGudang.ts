@@ -5,10 +5,12 @@
 // Fase 3, rencana "Penajaman Kiosk Inventory — Cek Lokasi Rak & Qty Barang" (8 Sep 2026).
 
 import { directusServerJson } from '$lib/server/directus';
+import { bersihkanCatatan, fieldTandaOpname, simpanCatatanPlacement } from '$lib/server/kioskOpnameJejak';
 import { casPatchBody } from '$lib/server/directusCas';
 import { triggerN8nInventoryAlert } from '$lib/server/kioskAlert';
 import { parseStok, formatStok } from '$lib/utils/stokFormat';
 import { fetchLedgerQtyForGudang, ledgerDelta } from '$lib/server/kioskStok';
+import { pathCariBarang, potongHalaman } from '$lib/server/kioskCariBarang';
 
 async function dget<T = any>(path: string): Promise<T[]> {
 	try {
@@ -519,17 +521,16 @@ export async function getItemsOnRackForOpname(
 	return { rack, items };
 }
 
-export async function searchItemsForOpname(q: string, limit = 25): Promise<KioskOpnameItem[]> {
-	const term = q.trim();
-	if (!term) return [];
-	const enc = encodeURIComponent(term);
-	let filterQuery = `/items/identitas_barang?filter[_or][0][nama_barang_lengkap][_icontains]=${enc}&filter[_or][1][kode_item][_icontains]=${enc}&filter[_or][2][barcode_vendor][_icontains]=${enc}&filter[_or][3][kode_singkat_item][_icontains]=${enc}&filter[_or][4][id_equipment][_icontains]=${enc}`;
-	if (/^\d+$/.test(term)) {
-		filterQuery += `&filter[_or][5][id][_eq]=${term}`;
-	}
-	filterQuery += `&fields=id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category&sort=nama_barang_lengkap&limit=${limit}`;
+/** Cari barang untuk opname: tiap kata wajib cocok (lihat kioskCariBarang). Satu halaman + flag ada_lagi. */
+export async function searchItemsForOpname(q: string, limit = 50, offset = 0): Promise<{ items: KioskOpnameItem[]; ada_lagi: boolean }> {
+	const path = pathCariBarang(q, {
+		fields: 'id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category',
+		limit,
+		offset
+	});
+	if (!path) return { items: [], ada_lagi: false };
 
-	const rows = await dget<any>(filterQuery);
+	const { rows, ada_lagi } = potongHalaman(await dget<any>(path), limit);
 	const items: KioskOpnameItem[] = rows.map((r: any) => ({
 		item_id: r.id,
 		nama_barang: r.nama_barang_lengkap,
@@ -540,7 +541,7 @@ export async function searchItemsForOpname(q: string, limit = 25): Promise<Kiosk
 		parent_category: r.parent_category || null
 	}));
 
-	return attachRackLocationsToOpnameItems(items);
+	return { items: await attachRackLocationsToOpnameItems(items), ada_lagi };
 }
 
 // ============================================================
@@ -1046,7 +1047,10 @@ export async function adjustOpnameRak(input: {
 	gudang_id: number;
 	placement_id: number;
 	hitung_fisik: number;
+	/** Catatan OPERATOR (mis. "CUST : TCMP") — disimpan juga ke catatan_opname rak. */
 	catatan: string;
+	/** Label sistem untuk notes transaksi (mis. "Hitung fisik saat menambahkan barang ke rak"); TIDAK masuk catatan rak. */
+	label?: string;
 	client_txn_id: string;
 	karyawan_id: number;
 	karyawan_nama: string;
@@ -1144,7 +1148,7 @@ export async function adjustOpnameRak(input: {
 			item_id: itemId,
 			stok_sistem: bulat4(ledgerRak + alokasi),
 			hitung_fisik: fisik,
-			catatan: `[ADJUSTMENT RAK ${rak.nama_gudang}] ${input.catatan}`.trim(),
+			catatan: `[ADJUSTMENT RAK ${rak.nama_gudang}] ${[input.label, bersihkanCatatan(input.catatan)].filter(Boolean).join(' — ')}`.trim(),
 			client_txn_id: `${txn}:adj`,
 			karyawan_id,
 			karyawan_nama,
@@ -1154,17 +1158,23 @@ export async function adjustOpnameRak(input: {
 	);
 	if (!hasil.ok) return { ok: false, error: hasil.error, status: hasil.status ?? 502 };
 
-	// Dicatat juga saat hitungan cocok: stok tetap terkonfirmasi per opname ini. Non-fatal.
+	// Dicatat juga saat hitungan cocok: stok tetap terkonfirmasi per opname ini (+ penanda opname &
+	// catatan rak — jejak yang dulu hilang bila selisih 0). Non-fatal, paralel.
 	let stokBaru = bulat4(stokGlobal + selisih);
-	try {
-		const r = await directusServerJson<{ data: any }>(`/items/identitas_barang/${itemId}?fields=stok_tersedia`, {
+	const [r] = await Promise.all([
+		directusServerJson<{ data: any }>(`/items/identitas_barang/${itemId}?fields=stok_tersedia`, {
 			method: 'PATCH',
-			body: JSON.stringify({ last_stock_update: nowIso })
-		});
-		if (r?.data) stokBaru = parseStok(r.data.stok_tersedia);
-	} catch (e) {
-		console.warn('[kioskGudang] adjustOpnameRak gagal mencatat last_stock_update (non-fatal)', itemId, e);
-	}
+			body: JSON.stringify({
+				last_stock_update: nowIso,
+				...fieldTandaOpname({ qty: fisik, ref: `KIOSK ${rak.nama_gudang}`, at: nowIso })
+			})
+		}).catch((e) => {
+			console.warn('[kioskGudang] adjustOpnameRak gagal mencatat last_stock_update (non-fatal)', itemId, e);
+			return null;
+		}),
+		simpanCatatanPlacement(placement_id, input.catatan, karyawan_nama, nowIso)
+	]);
+	if (r?.data) stokBaru = parseStok(r.data.stok_tersedia);
 
 	return {
 		ok: true,

@@ -59,6 +59,14 @@ describe('catatHitungFisikRak', () => {
 		expect(r.ok && r.status).toBe('auto_approved');
 		expect(m.adjustOpnameRak).toHaveBeenCalledWith(expect.objectContaining({ placement_id: 9, hitung_fisik: 12, client_txn_id: 't' }));
 	});
+
+	it('masuk sesi tetap menandai barang sudah dihitung + menyimpan catatan rak', async () => {
+		m.masukkanKeSesiAktif.mockResolvedValue({ kode: 'OPN-1' });
+		await catatHitungFisikRak({ ...input, catatan: 'CUST : TCMP' });
+		const patch = (p: string) => m.directusServerJson.mock.calls.filter(([u, o]) => String(u).startsWith(p) && o?.method === 'PATCH');
+		expect(JSON.parse(patch('/items/identitas_barang/7')[0][1].body)).toMatchObject({ last_opname_qty: 12, last_opname_ref: 'SESI OPN-1' });
+		expect(JSON.parse(patch('/items/gudang_item_placement/9')[0][1].body)).toMatchObject({ catatan_opname: 'CUST : TCMP' });
+	});
 });
 
 describe('POST tambah item ke rak + hitung fisik', () => {
@@ -106,6 +114,33 @@ describe('POST tambah item ke rak + hitung fisik', () => {
 			{ item_id: 2, expected_qty: null },
 			{ item_id: 3, expected_qty: null }
 		]);
+	});
+
+	it('catatan per barang diteruskan ke adjustment; label sistem terpisah; tanpa hitung fisik catatan tetap disimpan', async () => {
+		m.tambahPlacement.mockResolvedValue({
+			ok: true,
+			ditambahkan: [
+				{ item_id: 1, placement_id: 11, nama: 'A' },
+				{ item_id: 2, placement_id: 12, nama: 'B' },
+				{ item_id: 3, placement_id: 13, nama: 'C' }
+			],
+			dilewati: []
+		});
+		await call({
+			catatan: 'SO November',
+			items: [
+				{ item_id: 1, hitung_fisik: 6, catatan: '  CUST :  TCMP ' },
+				{ item_id: 2, hitung_fisik: 4 },
+				{ item_id: 3, catatan: 'JTCC' }
+			]
+		});
+		const args = m.adjustOpnameRak.mock.calls.map(([a]) => [a.placement_id, a.catatan, a.label]);
+		expect(args).toEqual([
+			[11, 'CUST : TCMP', 'Hitung fisik saat menambahkan barang ke rak'],
+			[12, 'SO November', 'Hitung fisik saat menambahkan barang ke rak']
+		]);
+		const rak13 = m.directusServerJson.mock.calls.find(([u, o]) => u.startsWith('/items/gudang_item_placement/13') && o?.method === 'PATCH');
+		expect(JSON.parse(rak13![1].body).catatan_opname).toBe('JTCC');
 	});
 
 	it('satu barang gagal tidak membatalkan barang lain', async () => {

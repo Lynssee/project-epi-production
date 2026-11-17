@@ -93,6 +93,24 @@ describe('adjustOpnameRak', () => {
 		expect(panggilan('PATCH', '/items/identitas_barang/15690')).toHaveLength(1);
 	});
 
+	it('hitungan cocok + catatan: penanda opname & catatan rak TETAP tersimpan (dulu hilang)', async () => {
+		await adjustOpnameRak({ ...input, hitung_fisik: 12, catatan: 'CUST : TCMP', label: 'Hitung fisik saat menambahkan barang ke rak' });
+
+		const barang = JSON.parse(panggilan('PATCH', '/items/identitas_barang/15690')[0][1].body);
+		expect(barang).toMatchObject({ last_opname_qty: 12, last_opname_ref: 'KIOSK RAK A8' });
+		expect(barang.last_opname_at).toBe(barang.last_stock_update);
+		const rak = JSON.parse(panggilan('PATCH', '/items/gudang_item_placement/5')[0][1].body);
+		expect(rak).toMatchObject({ catatan_opname: 'CUST : TCMP', catatan_opname_oleh: 'Uji' });
+	});
+
+	it('label sistem masuk notes transaksi, TIDAK masuk catatan rak', async () => {
+		await adjustOpnameRak({ ...input, catatan: '', label: 'Hitung fisik saat menambahkan barang ke rak' });
+
+		const adj = JSON.parse(panggilan('POST', '/items/stock_transactions')[1][1].body);
+		expect(adj.notes).toContain('[ADJUSTMENT RAK RAK A8] Hitung fisik saat menambahkan barang ke rak');
+		expect(panggilan('PATCH', '/items/gudang_item_placement/')).toHaveLength(0);
+	});
+
 	it('kiriman ulang saat saldo rak sudah sesuai: tidak menulis transaksi lagi', async () => {
 		stok = '10';
 		txRak = [{ gudang_id: 91, category_transaction: 'TRANSFER-RAK-IN', quantity: 10, previous_stock: 10, new_stock: 10 }];

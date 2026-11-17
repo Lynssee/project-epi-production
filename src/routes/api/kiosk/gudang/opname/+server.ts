@@ -15,6 +15,7 @@ import { submitOpnameKiosk, readGudangHqGate } from '$lib/server/kioskGudang';
 import { fetchLedgerQtyForGudang } from '$lib/server/kioskStok';
 import { parseStok } from '$lib/utils/stokFormat';
 import { masukkanKeSesiAktif } from '$lib/server/opnameSesi';
+import { bersihkanCatatan, tandaiOpnameBarang } from '$lib/server/kioskOpnameJejak';
 
 export const POST: RequestHandler = async (event) => {
 	const session = requireKioskSession(event);
@@ -30,6 +31,7 @@ export const POST: RequestHandler = async (event) => {
 	const stok_ditampilkan = Number(body.stok_sistem);
 	const hitung_fisik = Number(body.hitung_fisik);
 	const client_txn_id = String(body.client_txn_id || '').trim();
+	const catatan = bersihkanCatatan(body.catatan);
 	if (!Number.isFinite(item_id) || item_id <= 0) throw error(400, 'Barang tidak valid.');
 	if (!Number.isFinite(hitung_fisik) || hitung_fisik < 0) throw error(400, 'Hitungan fisik wajib angka >= 0.');
 	if (!client_txn_id) throw error(400, 'client_txn_id wajib.');
@@ -83,7 +85,20 @@ export const POST: RequestHandler = async (event) => {
 		console.warn('[kiosk/gudang/opname] cek sesi opname gagal, pakai jalur langsung:', e);
 		return null;
 	});
+	// Penanda opname + catatan rak: ditulis untuk SEMUA hasil (termasuk selisih 0 & masuk sesi),
+	// karena barangnya sudah dihitung fisik. Non-fatal.
+	const tandai = (ref: string) =>
+		tandaiOpnameBarang({
+			itemId: item_id,
+			rakId: hasRak ? rak_id : null,
+			qty: hitung_fisik,
+			ref,
+			catatan,
+			oleh: session.nama
+		});
+
 	if (masukSesi) {
+		await tandai(`SESI ${masukSesi.kode}`);
 		return json({ ok: true, status: 'masuk_sesi', delta: 0, delta_pct: 0, reference_no: masukSesi.kode, sesi: masukSesi.kode });
 	}
 	if (!adaStokDitampilkan) {
@@ -120,7 +135,7 @@ export const POST: RequestHandler = async (event) => {
 			item_id,
 			stok_sistem: sistemSekarang,
 			hitung_fisik,
-			catatan: body.catatan ? String(body.catatan).trim().slice(0, 500) : '',
+			catatan,
 			client_txn_id,
 			karyawan_id: session.karyawanId,
 			karyawan_nama: session.nama,
@@ -130,5 +145,6 @@ export const POST: RequestHandler = async (event) => {
 	);
 
 	if (!result.ok) throw error(result.status ?? 400, result.error);
+	await tandai(hasRak ? `KIOSK OPNAME RAK #${rak_id}` : 'KIOSK OPNAME');
 	return json(result);
 };

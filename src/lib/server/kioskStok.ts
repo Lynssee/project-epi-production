@@ -13,6 +13,7 @@ import { triggerN8nInventoryAlert } from '$lib/server/kioskAlert';
 import { resolveGateMode } from '$lib/server/gateDefinitionsMode';
 import { parseStok } from '$lib/utils/stokFormat';
 import { itemBlindKiosk } from '$lib/server/opnameSesi';
+import { pathCariBarang, potongHalaman } from '$lib/server/kioskCariBarang';
 
 export interface KioskGudangRow {
 	id: number;
@@ -42,6 +43,10 @@ export interface KioskPlacementRow {
 	terakhir_update: string | null;
 	/** Barang baru (mis. didaftarkan dari kiosk) yang kategorinya belum dilengkapi & diverifikasi admin. */
 	perlu_verifikasi?: boolean;
+	/** Catatan operator saat hitung fisik di rak ini (mis. "CUST : TCMP"). */
+	catatan_opname?: string | null;
+	catatan_opname_oleh?: string | null;
+	catatan_opname_at?: string | null;
 }
 
 export interface KioskPicRow {
@@ -260,7 +265,7 @@ export async function fetchRakDetail(gudangId: number): Promise<KioskRakDetail |
 
 	const [rows, subRak] = await Promise.all([
 		dget<any>(
-			`/items/gudang_item_placement?filter[gudang_id][_eq]=${gudangId}&sort=urutan&limit=-1&fields=id,identitas_barang_id,expected_qty,min_qty`
+			`/items/gudang_item_placement?filter[gudang_id][_eq]=${gudangId}&sort=urutan&limit=-1&fields=id,identitas_barang_id,expected_qty,min_qty,catatan_opname,catatan_opname_oleh,catatan_opname_at`
 		),
 		fetchSubRak(gudangId)
 	]);
@@ -300,7 +305,10 @@ export async function fetchRakDetail(gudangId: number): Promise<KioskRakDetail |
 			blind_sesi: blind,
 			jumlah_lokasi: jumlahLokasi.get(Number(r.identitas_barang_id)) ?? null,
 			terakhir_update: it.last_stock_update || null,
-			perlu_verifikasi: Boolean(it.perlu_verifikasi_pendaftaran)
+			perlu_verifikasi: Boolean(it.perlu_verifikasi_pendaftaran),
+			catatan_opname: r.catatan_opname || null,
+			catatan_opname_oleh: r.catatan_opname_oleh || null,
+			catatan_opname_at: r.catatan_opname_at || null
 		};
 	});
 
@@ -340,6 +348,8 @@ export interface KioskCariHit {
 	parent_nama: string | null;
 	expected_qty: number | null;
 	ledger_qty: number | null;
+	/** Catatan operator di rak ini (mis. "CUST : TCMP"). */
+	catatan_opname?: string | null;
 }
 
 /**
@@ -350,20 +360,17 @@ export async function cariBarangLintasRak(q: string, limitItems = 25): Promise<K
 	const term = q.trim();
 	if (term.length < 2) return [];
 	const cfg = await getKategoriConfig();
-	const enc = encodeURIComponent(term);
+	const path = pathCariBarang(term, { fields: 'id,nama_barang_lengkap,kode_item,satuan,parent_category', limit: limitItems });
+	if (!path) return [];
 
-	const items = await dget<any>(
-		`/items/identitas_barang?filter[_or][0][nama_barang_lengkap][_icontains]=${enc}` +
-			`&filter[_or][1][kode_item][_icontains]=${enc}` +
-			`&fields=id,nama_barang_lengkap,kode_item,satuan,parent_category&limit=${limitItems}`
-	);
+	const items = potongHalaman(await dget<any>(path), limitItems).rows;
 	if (!items.length) return [];
 	const itemMap = new Map(items.map((i: any) => [i.id, i]));
 	const itemIds = items.map((i: any) => i.id);
 
 	const placements = await dget<any>(
 		`/items/gudang_item_placement?filter[identitas_barang_id][_in]=${itemIds.join(',')}` +
-			`&fields=id,gudang_id,identitas_barang_id,expected_qty&limit=-1`
+			`&fields=id,gudang_id,identitas_barang_id,expected_qty,catatan_opname&limit=-1`
 	);
 	if (!placements.length) return [];
 
@@ -416,7 +423,8 @@ export async function cariBarangLintasRak(q: string, limitItems = 25): Promise<K
 			rak_kode: g.kode_gudang || null,
 			parent_nama: g.parent_gudang_id ? parentMap.get(g.parent_gudang_id) || null : null,
 			expected_qty: p.expected_qty ?? null,
-			ledger_qty: ledger?.has(p.identitas_barang_id) ? ledger.get(p.identitas_barang_id)! : null
+			ledger_qty: ledger?.has(p.identitas_barang_id) ? ledger.get(p.identitas_barang_id)! : null,
+			catatan_opname: p.catatan_opname || null
 		};
 	});
 
@@ -839,6 +847,8 @@ export interface KioskBarangUntukRak {
 	kategori: 'fg' | 'rm' | 'lainnya';
 	sudah_di_rak: boolean;
 	rak_lain: string[];
+	/** Catatan operator per rak, mis. ["RAK A14: CUST : TCMP"]. */
+	catatan_rak?: string[];
 }
 
 async function auditPlacement(
@@ -941,30 +951,35 @@ async function getRakForKelola(gudangId: number) {
 	return rows[0] || null;
 }
 
-/** Cari barang master (identitas_barang) untuk ditambahkan ke satu rak. */
-export async function cariBarangUntukRak(q: string, gudangId: number, limitItems = 25): Promise<KioskBarangUntukRak[]> {
+/** Cari barang master (identitas_barang) untuk ditambahkan ke satu rak. Satu halaman + flag ada_lagi. */
+export async function cariBarangUntukRak(
+	q: string,
+	gudangId: number,
+	limitItems = 50,
+	offset = 0
+): Promise<{ hits: KioskBarangUntukRak[]; ada_lagi: boolean }> {
 	const term = q.trim();
-	if (term.length < 2) return [];
+	if (term.length < 2) return { hits: [], ada_lagi: false };
 	const cfg = await getKategoriConfig();
-	const enc = encodeURIComponent(term);
-	const items = await dget<any>(
-		`/items/identitas_barang?filter[_or][0][nama_barang_lengkap][_icontains]=${enc}` +
-			`&filter[_or][1][kode_item][_icontains]=${enc}` +
-			`&fields=id,nama_barang_lengkap,kode_item,satuan,parent_category&sort=nama_barang_lengkap&limit=${limitItems}`
-	);
-	if (!items.length) return [];
+	const path = pathCariBarang(term, { fields: 'id,nama_barang_lengkap,kode_item,satuan,parent_category', limit: limitItems, offset });
+	if (!path) return { hits: [], ada_lagi: false };
+	const { rows: items, ada_lagi } = potongHalaman(await dget<any>(path), limitItems);
+	if (!items.length) return { hits: [], ada_lagi: false };
 
 	const ids = items.map((i: any) => i.id);
 	const placements = await dget<any>(
-		`/items/gudang_item_placement?filter[identitas_barang_id][_in]=${ids.join(',')}&fields=gudang_id,identitas_barang_id&limit=-1`
+		`/items/gudang_item_placement?filter[identitas_barang_id][_in]=${ids.join(',')}&fields=gudang_id,identitas_barang_id,catatan_opname&limit=-1`
 	);
-	const gudangIds = [...new Set(placements.map((p) => Number(p.gudang_id)).filter((id) => id && id !== gudangId))];
+	const gudangIdsCatatan = new Set(placements.filter((p) => p.catatan_opname).map((p) => Number(p.gudang_id)));
+	const gudangIds = [
+		...new Set(placements.map((p) => Number(p.gudang_id)).filter((id) => id && (id !== gudangId || gudangIdsCatatan.has(id))))
+	];
 	const gudangRows = gudangIds.length
 		? await dget<any>(`/items/gudang?filter[id][_in]=${gudangIds.join(',')}&fields=id,nama_gudang&limit=-1`)
 		: [];
 	const namaRak = new Map(gudangRows.map((g: any) => [Number(g.id), g.nama_gudang as string]));
 
-	return items.map((it: any) => {
+	const hits = items.map((it: any) => {
 		const mine = placements.filter((p) => Number(p.identitas_barang_id) === it.id);
 		return {
 			identitas_barang_id: it.id,
@@ -975,9 +990,13 @@ export async function cariBarangUntukRak(q: string, gudangId: number, limitItems
 			sudah_di_rak: mine.some((p) => Number(p.gudang_id) === gudangId),
 			rak_lain: mine
 				.filter((p) => Number(p.gudang_id) !== gudangId)
-				.map((p) => namaRak.get(Number(p.gudang_id)) || `#${p.gudang_id}`)
+				.map((p) => namaRak.get(Number(p.gudang_id)) || `#${p.gudang_id}`),
+			catatan_rak: mine
+				.filter((p) => p.catatan_opname)
+				.map((p) => `${namaRak.get(Number(p.gudang_id)) || `#${p.gudang_id}`}: ${p.catatan_opname}`)
 		};
 	});
+	return { hits, ada_lagi };
 }
 
 export const TAMBAH_PLACEMENT_MAX = 50;
