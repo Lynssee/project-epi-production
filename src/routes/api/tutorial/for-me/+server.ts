@@ -23,7 +23,7 @@ let videoCache: { at: number; rows: any[] } | null = null;
 let videoInflight: Promise<any[]> | null = null;
 
 /** Invalidasi cache progress milik satu user (dipanggil setelah POST /api/tutorial/progress). */
-export function invalidateTutorialProgressCache(email: string | null | undefined): void {
+export function _invalidateTutorialProgressCache(email: string | null | undefined): void {
 	const key = String(email || '').trim().toLowerCase();
 	if (key) progressCache.invalidate(key);
 }
