@@ -28,7 +28,7 @@ export function configureProfiler(partial: { slowMs?: number; cacheHitMaxMs?: nu
 	const slow = Number(partial.slowMs);
 	if (Number.isFinite(slow) && slow >= 50 && slow <= 60_000) CFG.slowMs = Math.round(slow);
 	const hit = Number(partial.cacheHitMaxMs);
-	if (Number.isFinite(hit) && hit >= 1 && hit <= 200) CFG.cacheHitMaxMs = Math.round(hit);
+	if (Number.isFinite(hit) && hit >= 0 && hit <= 200) CFG.cacheHitMaxMs = Math.round(hit);
 }
 
 let lastPingMs: number | null = null;
@@ -93,7 +93,74 @@ const totals = { calls: 0, hit: 0, miss: 0, coalesced: 0, bypass: 0, errors: 0, 
 export function classifyCache(method: string | undefined, durMs: number, bypass = false): CacheStatus {
 	const m = String(method || 'GET').toUpperCase();
 	if (bypass || (m !== 'GET' && m !== 'HEAD')) return 'BYPASS';
-	return durMs <= CFG.cacheHitMaxMs ? 'HIT' : 'MISS';
+	return CFG.cacheHitMaxMs > 0 && durMs <= CFG.cacheHitMaxMs ? 'HIT' : 'MISS';
+}
+
+export type DirectusTransportKind = 'cloudflare' | 'local' | 'lan' | 'vpn' | 'direct';
+
+/** Deteksi jalur koneksi aktual ke Directus (Cloudflare vs Localhost vs LAN vs Tailscale/VPN). */
+export function detectDirectusTransport(
+	apiUrl: string | undefined | null,
+	pingHeaders: Headers | null | undefined
+): { transport: DirectusTransportKind; edgeLocation: string; cfRay: string | null; serverHeader: string } {
+	const cfRay = pingHeaders?.get('cf-ray') || '';
+	const rawServer = pingHeaders?.get('server') || '';
+	if (cfRay) {
+		const match = cfRay.match(/-([A-Z]{3})$/);
+		return {
+			transport: 'cloudflare',
+			edgeLocation: match ? `Cloudflare (${match[1]})` : 'Cloudflare Edge',
+			cfRay,
+			serverHeader: rawServer || 'cloudflare'
+		};
+	}
+
+	let host = '';
+	try {
+		host = apiUrl ? new URL(apiUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '') : '';
+	} catch {
+		host = '';
+	}
+
+	if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+		return {
+			transport: 'local',
+			edgeLocation: 'Direct Localhost',
+			cfRay: null,
+			serverHeader: rawServer || 'directus-local'
+		};
+	}
+
+	const isLanIpv4 =
+		/^10\./.test(host) ||
+		/^192\.168\./.test(host) ||
+		/^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+		host.endsWith('.local');
+	if (isLanIpv4) {
+		return {
+			transport: 'lan',
+			edgeLocation: `Local LAN (${host})`,
+			cfRay: null,
+			serverHeader: rawServer || 'directus-lan'
+		};
+	}
+
+	const isTailscaleCgnat = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
+	if (isTailscaleCgnat) {
+		return {
+			transport: 'vpn',
+			edgeLocation: `Private VPN (${host})`,
+			cfRay: null,
+			serverHeader: rawServer || 'directus-vpn'
+		};
+	}
+
+	return {
+		transport: 'direct',
+		edgeLocation: host ? `Direct (${host})` : 'Direct',
+		cfRay: null,
+		serverHeader: rawServer || 'directus'
+	};
 }
 
 /** items/<koleksi>[/id] -> koleksi; selain itu segmen pertama (files, assets, users, ...). */

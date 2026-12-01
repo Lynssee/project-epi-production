@@ -7,9 +7,9 @@
 	import { getSopDetail, confirmSopRead, submitSopUsulan, type SopDocument, type SopTrainingStatus } from '$lib/services/ess/sop';
 	import { JENIS_USULAN, CATATAN_MIN, CATATAN_MAX } from '$lib/utils/sopUsulan';
 	import { cacheSopDetail, getCachedSopDetail, enqueueSopConfirmation, registerSopAutoFlush } from '$lib/utils/offlineSopCache';
+	import { resolveRichImages } from '$lib/utils/richContent';
 	import { IconAlertTriangle, IconArrowLeft, IconCertificate, IconCheck, IconClock, IconFileText, IconLoader2, IconPaperclip, IconWifiOff } from '@tabler/icons-svelte';
 
-	const DIRECTUS_URL = import.meta.env.VITE_DIRECTUS_API_URL;
 	const ERP_BASE_URL =
 		import.meta.env.VITE_ERP_EPI1_BASE_URL ||
 		(typeof window !== 'undefined' && window.location.hostname.includes('localhost')
@@ -104,7 +104,7 @@
 	}
 
 	function fileUrl(fileId: string) {
-		return `${DIRECTUS_URL}/assets/${fileId}`;
+		return `/api/directus/assets/${fileId}`;
 	}
 </script>
 
@@ -152,7 +152,7 @@
 			{/if}
 
 			{#if sop.content_source !== 'file' && sop.content}
-				<div class="prose prose-sm max-w-none text-sm leading-relaxed" style="color: var(--sys-label1)">
+				<div class="prose prose-sm max-w-none text-sm leading-relaxed" style="color: var(--sys-label1)" use:resolveRichImages={sop.content}>
 					{@html sop.content}
 				</div>
 			{/if}

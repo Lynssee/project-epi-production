@@ -5,8 +5,6 @@
 // menjalankan migrasi backfill). Upload baru dari sini ditandai source:'field_upload'.
 import { secureDirectusJson, secureDirectusFetch } from './secureDirectus';
 
-const DIRECTUS_URL = import.meta.env.VITE_DIRECTUS_API_URL;
-
 const PROJECT_DOCUMENTS_FIELDS = [
 	'id', 'project_id', 'file_id', 'nama_dokumen', 'kategori', 'tipe', 'deskripsi',
 	'date_created', 'user_created', 'document_type_id', 'document_phase', 'status',
@@ -46,11 +44,11 @@ export interface ProjectDocument {
 }
 
 export function getFileUrl(fileId: string): string {
-	return `${DIRECTUS_URL}/assets/${fileId}`;
+	return `/api/directus/assets/${fileId}`;
 }
 
 export function getDownloadUrl(fileId: string): string {
-	return `${DIRECTUS_URL}/assets/${fileId}?download=1`;
+	return `/api/directus/assets/${fileId}?download=1`;
 }
 
 /** Daftar dokumen proyek dari collection terpadu project_documents (BUKAN dokumen lama tag directus_files — lihat dokumenApi.ts untuk itu). */

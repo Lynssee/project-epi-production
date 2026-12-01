@@ -7,7 +7,14 @@ import { json, type RequestEvent } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/firebaseAuth';
 import { env } from '$env/dynamic/private';
 import { directusServerJson } from '$lib/server/directus';
-import { getDirectusLatencyStats, recordDirectusLatency, getDirectusProfile, resetDirectusProfile, configureProfiler } from './directusLatencyTracker';
+import {
+	getDirectusLatencyStats,
+	recordDirectusLatency,
+	getDirectusProfile,
+	resetDirectusProfile,
+	configureProfiler,
+	detectDirectusTransport
+} from './directusLatencyTracker';
 import { getUserPermissions, hasAnyPermission } from '$lib/server/rbacServer';
 
 const CACHE_TTL_MS = 45_000; // 45 detik
@@ -61,7 +68,10 @@ async function loadPulseConfig() {
 			if (r.setting_key === 'perf.poll_interval_sec') cfg.poll_interval_sec = Number(r.value) || 60;
 			if (r.setting_key === 'perf.auto_hemat_on_poor_network') cfg.auto_hemat_on_poor_network = r.value !== false;
 			if (r.setting_key === 'perf.slow_fetch_ms') cfg.slow_fetch_ms = Number(r.value) || 500;
-			if (r.setting_key === 'perf.cache_hit_max_ms') cfg.cache_hit_max_ms = Number(r.value) || 15;
+			if (r.setting_key === 'perf.cache_hit_max_ms') {
+				const parsed = Number(r.value);
+				cfg.cache_hit_max_ms = Number.isFinite(parsed) && parsed >= 0 ? parsed : 15;
+			}
 			if (r.setting_key === 'perf.dup_fetch_min') cfg.dup_fetch_min = Number(r.value) || 3;
 		}
 		configureProfiler({ slowMs: cfg.slow_fetch_ms, cacheHitMaxMs: cfg.cache_hit_max_ms });
@@ -89,18 +99,18 @@ async function checkDirectusHealth() {
 	let status = 200;
 
 	if (!stats.lastRecordedAt || now - stats.lastRecordedAt > 60_000 || pingMs === null) {
-		const started = Date.now();
+		const started = performance.now();
 		try {
 			const res = await fetch(`${API_URL}/server/ping`, {
 				headers: { Authorization: `Bearer ${TOKEN}` },
 				signal: AbortSignal.timeout(4000)
 			});
-			pingMs = Date.now() - started;
+			pingMs = Math.max(1, Math.round(performance.now() - started));
 			pingOk = res.ok;
 			status = res.status;
 			recordDirectusLatency(pingMs, true);
 		} catch (e: any) {
-			pingMs = Date.now() - started;
+			pingMs = Math.max(1, Math.round(performance.now() - started));
 			pingOk = false;
 			return {
 				ok: false,
@@ -154,14 +164,7 @@ async function getDirectusServerInfrastructure() {
 		const fileStats = filesRes.status === 'fulfilled' ? filesRes.value?.data?.[0] : null;
 		const pingHeaders = pingHeaderRes.status === 'fulfilled' && pingHeaderRes.value ? pingHeaderRes.value.headers : null;
 
-		let edgeLocation = 'Cloudflare Edge';
-		const cfRay = pingHeaders?.get('cf-ray') || '';
-		if (cfRay) {
-			const match = cfRay.match(/-([A-Z]{3})$/);
-			if (match) {
-				edgeLocation = `Cloudflare (${match[1]})`;
-			}
-		}
+		const transportInfo = detectDirectusTransport(API_URL, pingHeaders);
 
 		const totalFiles = Number(fileStats?.count?.id) || 0;
 		const totalBytes = Number(fileStats?.sum?.filesize) || 0;
@@ -170,9 +173,10 @@ async function getDirectusServerInfrastructure() {
 		const infraData = {
 			version: info?.version || '11.17.4',
 			status: 'ok',
-			edgeLocation,
-			cfRay: cfRay || null,
-			serverHeader: pingHeaders?.get('server') || 'cloudflare',
+			transport: transportInfo.transport,
+			edgeLocation: transportInfo.edgeLocation,
+			cfRay: transportInfo.cfRay,
+			serverHeader: transportInfo.serverHeader,
 			storage: {
 				totalFiles,
 				totalBytes,

@@ -16,7 +16,6 @@
 
 	const DEPARTEMEN = ['IT', 'HRD', 'Maintenance', 'Finance', 'Procurement', 'Project', 'QC', 'Produksi', 'Inventory', 'Logistik', 'Ciketing', 'Sales', 'Revenue Ops', 'Fleet', 'Marketing', 'GA', 'Lainnya'];
 	const PRIORITAS = ['Rendah', 'Sedang', 'Tinggi', 'Urgent'];
-	const DIRECTUS_URL = import.meta.env.VITE_DIRECTUS_API_URL;
 
 	let loading = $state(false);
 	let uploadingFile = $state(false);
@@ -1501,7 +1500,7 @@
 																			<p class="text-[9px] text-slate-400 font-medium">{((editNewFile?.size || 0) / 1024).toFixed(1)} KB (File Baru)</p>
 																		</div>
 																	{:else if editAttachment}
-																		<img src="{DIRECTUS_URL}/assets/{editAttachment}" alt="Preview attachment" class="w-10 h-10 object-cover rounded border border-slate-200" />
+																		<img src="/api/directus/assets/{editAttachment}" alt="Preview attachment" class="w-10 h-10 object-cover rounded border border-slate-200" />
 																		<div class="min-w-0">
 																			<p class="text-[11px] font-bold text-slate-700 truncate">{editAttachment}</p>
 																			<p class="text-[9px] text-slate-400 font-medium">Lampiran Saat Ini</p>
@@ -1610,13 +1609,13 @@
 																{#each attIds as attId}
 																	<div class="relative group rounded-lg overflow-hidden border border-slate-200 bg-slate-50 cursor-pointer hover:shadow-md transition-all">
 																		<img 
-																			src="{DIRECTUS_URL}/assets/{attId}?width=300&quality=80" 
+																			src="/api/directus/assets/{attId}?width=300&quality=80" 
 																			alt="Lampiran {t.nomor_tiket}" 
 																			class="w-24 h-24 object-cover hover:scale-105 transition-transform" 
-																			onclick={() => window.open(`${DIRECTUS_URL}/assets/${attId}`, '_blank')}
+																			onclick={() => window.open(`/api/directus/assets/${attId}`, '_blank')}
 																		/>
 																		<a 
-																			href="{DIRECTUS_URL}/assets/{attId}" 
+																			href="/api/directus/assets/{attId}" 
 																			target="_blank" 
 																			class="absolute bottom-0 inset-x-0 bg-slate-900/80 text-white text-[9px] py-0.5 text-center opacity-0 group-hover:opacity-100 transition-opacity"
 																			onclick={(e) => e.stopPropagation()}
@@ -1783,11 +1782,11 @@
 																		{#if l.lampiran}
 																			<div class="mt-1 max-w-full rounded-lg overflow-hidden border border-slate-200 bg-slate-50 cursor-pointer hover:opacity-95 transition-opacity" style="max-height: 120px; display: inline-block;">
 																				<img 
-																					src="{DIRECTUS_URL}/assets/{l.lampiran}" 
+																					src="/api/directus/assets/{l.lampiran}" 
 																					alt="Lampiran Progress" 
 																					class="object-contain" 
 																					style="max-height: 120px; max-width: 100%; display: block;"
-																					onclick={() => window.open(`${DIRECTUS_URL}/assets/${l.lampiran}`, '_blank')}
+																					onclick={() => window.open(`/api/directus/assets/${l.lampiran}`, '_blank')}
 																				/>
 																			</div>
 																		{/if}

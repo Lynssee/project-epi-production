@@ -15,8 +15,6 @@
 	import LearningPathCard from '$lib/components/ess/LearningPathCard.svelte';
 	import { IconAlertTriangle, IconChevronRight, IconClock, IconLoader2, IconLock, IconMedal, IconPlayerPlay, IconSchool, IconAward, IconCircleCheck, IconCircleDashed, IconProgressCheck } from '@tabler/icons-svelte';
 
-	const DIRECTUS_URL = import.meta.env.VITE_DIRECTUS_API_URL;
-
 	let loading = $state(true);
 	let errorMsg = $state('');
 	let kursus = $state<KursusListItem[]>([]);
@@ -93,7 +91,7 @@
 	});
 
 	function thumbUrl(fileId: string | null): string | null {
-		return fileId ? `${DIRECTUS_URL}/assets/${fileId}?width=400&height=225&fit=cover` : null;
+		return fileId ? `/api/directus/assets/${fileId}?width=400&height=225&fit=cover` : null;
 	}
 
 	// Hero: kursus sedang berjalan (ada progress, belum lulus) — prioritas wajib, lalu progres tertinggi.

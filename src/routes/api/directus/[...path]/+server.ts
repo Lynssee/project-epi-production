@@ -167,12 +167,100 @@ async function handle(event: RequestEvent): Promise<Response> {
 		let search = event.url.search || '';
 		const method = event.request.method;
 
-		// Assets (GET/HEAD) dimuat via tag <img> atau preview file di browser tanpa header Authorization.
-		const isAssetRead = (method === 'GET' || method === 'HEAD') && path.startsWith('assets');
+		// Assets (GET/HEAD) dimuat via tag <img>, <a href>, atau preview file di browser tanpa header Authorization.
+		const isAssetRead = (method === 'GET' || method === 'HEAD') && (path === 'assets' || path.startsWith('assets/'));
 
 		let user: FirebaseVerifiedUser | null = null;
 		if (!isAssetRead) {
 			user = await requireUser(event); // 401 bila sesi tidak valid
+		}
+
+		// Jalur cepat streaming untuk aset (/api/directus/assets/*) — langsung pipe upstream.body
+		// tanpa menyangga seluruh file ke RAM (aman untuk PDF/video besar), meneruskan Range/ETag,
+		// dan hanya membatasi timeout sampai header diterima agar unduhan di sinyal lambat tidak terputus.
+		if (isAssetRead) {
+			const forwardHeaders: Record<string, string> = {};
+			for (const h of ['range', 'if-none-match', 'if-modified-since', 'if-range', 'accept']) {
+				const v = event.request.headers.get(h);
+				if (v) forwardHeaders[h] = v;
+			}
+
+			const headerTimeoutController = new AbortController();
+			const headerTimer = setTimeout(
+				() => headerTimeoutController.abort(new DOMException('Directus asset header timeout (20000ms)', 'TimeoutError')),
+				20_000
+			);
+			const reqSignal = event.request.signal;
+			const combinedSignal = reqSignal
+				? AbortSignal.any([reqSignal, headerTimeoutController.signal])
+				: headerTimeoutController.signal;
+
+			const fetchStart = performance.now();
+			let upstream: Response;
+			try {
+				upstream = await directusServerFetch(`/${path}${search}`, {
+					method,
+					headers: forwardHeaders,
+					timeoutMs: 0,
+					signal: combinedSignal
+				});
+			} finally {
+				clearTimeout(headerTimer);
+			}
+
+			const fetchDur = Math.round(performance.now() - fetchStart);
+			const contentLength = Number(upstream.headers.get('content-length')) || 0;
+			recordDirectusRequest({
+				method,
+				path,
+				search,
+				referer: refererPath(event.request),
+				durMs: fetchDur,
+				status: upstream.status,
+				bytes: contentLength,
+				cache: 'MISS'
+			});
+
+			const cacheControlHeader =
+				upstream.ok || upstream.status === 304
+					? upstream.headers.get('cache-control') || 'public, max-age=86400, stale-while-revalidate=604800'
+					: 'no-store';
+
+			const resHeaders: Record<string, string> = {
+				'Cache-Control': cacheControlHeader,
+				'Server-Timing': `directus;dur=${fetchDur};desc="MISS", app;dur=${Math.round(performance.now() - handleStart)}`,
+				'X-Directus-Latency-Ms': String(fetchDur),
+				'X-Epi-Bytes': String(contentLength)
+			};
+
+			const resContentType = upstream.headers.get('content-type');
+			if (resContentType) {
+				resHeaders['Content-Type'] = resContentType;
+			} else if (upstream.status !== 204 && upstream.status !== 304) {
+				resHeaders['Content-Type'] = 'application/octet-stream';
+			}
+
+			for (const [src, dst] of [
+				['content-length', 'Content-Length'],
+				['content-range', 'Content-Range'],
+				['accept-ranges', 'Accept-Ranges'],
+				['etag', 'ETag'],
+				['last-modified', 'Last-Modified'],
+				['content-disposition', 'Content-Disposition']
+			] as const) {
+				const v = upstream.headers.get(src);
+				if (v) resHeaders[dst] = v;
+			}
+
+			if (upstream.status === 204 || upstream.status === 304 || method === 'HEAD') {
+				upstream.body?.cancel().catch(() => {});
+				return new Response(null, { status: upstream.status, headers: resHeaders });
+			}
+
+			return new Response(upstream.body, {
+				status: upstream.status,
+				headers: resHeaders
+			});
 		}
 
 		const isHseIncidentRead = method === 'GET' && path.startsWith('items/hse_incident');
@@ -504,10 +592,8 @@ async function handle(event: RequestEvent): Promise<Response> {
 		// untuk GET yang bukan jalur personalisasi di atas. `private` = browser saja yang boleh
 		// simpan (bukan shared/CDN cache), jadi tidak bocor lintas user selama device tidak dipakai
 		// bergantian dalam window 15 detik.
-		// Untuk assets (gambar/dokumen statis), gunakan cache upstream atau cache panjang (24 jam)
-		const cacheControlHeader = isAssetRead
-			? upstream.headers.get('cache-control') || 'public, max-age=86400, stale-while-revalidate=604800'
-			: method === 'GET' && !isPersonalizedGetPath(path)
+		const cacheControlHeader =
+			method === 'GET' && !isPersonalizedGetPath(path)
 				? 'private, max-age=15, stale-while-revalidate=30'
 				: 'no-store';
 
@@ -532,7 +618,12 @@ async function handle(event: RequestEvent): Promise<Response> {
 		});
 	} catch (err: any) {
 		console.error('[api/directus proxy]', err);
-		const status = typeof err?.status === 'number' ? err.status : 500;
+		const status =
+			typeof err?.status === 'number'
+				? err.status
+				: err?.name === 'TimeoutError'
+					? 504
+					: 500;
 		const message = err?.body?.message || err?.message || 'Internal error';
 		return new Response(JSON.stringify({ error: message }), {
 			status,
@@ -542,6 +633,7 @@ async function handle(event: RequestEvent): Promise<Response> {
 }
 
 export const GET = handle;
+export const HEAD = handle;
 export const POST = handle;
 export const PATCH = handle;
 export const PUT = handle;

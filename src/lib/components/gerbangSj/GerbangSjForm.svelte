@@ -273,7 +273,7 @@
 					<span>Foto Acuan Gudang (Saat Disiapkan/Packing):</span>
 				</p>
 				<div class="flex items-center gap-3">
-					<a href={'/assets/' + sj.foto_gudang_id} target="_blank" rel="noopener noreferrer" class="block w-16 h-16 rounded-lg overflow-hidden border border-blue-300 bg-white shrink-0 shadow-xs" title="Buka foto packing gudang">
+					<a href={'/api/directus/assets/' + sj.foto_gudang_id} target="_blank" rel="noopener noreferrer" class="block w-16 h-16 rounded-lg overflow-hidden border border-blue-300 bg-white shrink-0 shadow-xs" title="Buka foto packing gudang">
 						<img use:secureAssetSrc={sj.foto_gudang_id} alt="Foto Gudang" class="w-full h-full object-cover" />
 					</a>
 					<div class="text-[11px] text-gray-700 leading-tight">

@@ -62,8 +62,9 @@ export function directusServerFetch(
 		timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
 		signal
 	} = options;
+	const normalizedMethod = method.toUpperCase();
 	const mergedHeaders: Record<string, string> = {
-		'Content-Type': 'application/json',
+		...(normalizedMethod !== 'GET' && normalizedMethod !== 'HEAD' ? { 'Content-Type': 'application/json' } : {}),
 		Authorization: `Bearer ${TOKEN}`,
 		...headers
 	};

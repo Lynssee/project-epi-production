@@ -2,7 +2,6 @@ import directus, { handleDirectusError } from './directus';
 import { secureDirectusJson, secureDirectusFetch } from './secureDirectus';
 import { updateItem } from '@directus/sdk';
 
-const DIRECTUS_URL = import.meta.env.VITE_DIRECTUS_API_URL;
 const DOC_TAG_PREFIX = 'project_doc:';
 
 function docTag(projectId: string | number) {
@@ -10,11 +9,11 @@ function docTag(projectId: string | number) {
 }
 
 export function getDownloadUrl(fileId: string): string {
-	return `${DIRECTUS_URL}/assets/${fileId}?download=1`;
+	return `/api/directus/assets/${fileId}?download=1`;
 }
 
 export function getPreviewUrl(fileId: string): string {
-	return `${DIRECTUS_URL}/assets/${fileId}`;
+	return `/api/directus/assets/${fileId}`;
 }
 
 export async function getDokumenByProject(projectId: string | number) {

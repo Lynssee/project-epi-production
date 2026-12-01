@@ -34,7 +34,9 @@ export function sanitizeRichHtml(html: string | null | undefined): string {
  */
 export function resolveRichImages(node: HTMLElement, _param?: string) {
 	async function run() {
-		const imgs = node.querySelectorAll('img[src^="/assets/"]');
+		const imgs = node.querySelectorAll(
+			'img[src^="/assets/"], img[src^="https://directus.eltamaprimaindo.com/assets/"], img[src^="https://directus-sy.eltamaprimaindo.com/assets/"]'
+		);
 		for (const img of Array.from(imgs)) {
 			const path = img.getAttribute('src');
 			if (!path) continue;

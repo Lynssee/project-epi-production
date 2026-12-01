@@ -30,16 +30,12 @@ const config = {
 					"'self'",
 					'data:',
 					'blob:',
-					'https://directus.eltamaprimaindo.com',
-					'https://directus-sy.eltamaprimaindo.com',
 					'https://*.googleusercontent.com',
 					'https://img.youtube.com'
 				],
 				'font-src': ["'self'", 'data:'],
 				'connect-src': [
 					"'self'",
-					'https://directus.eltamaprimaindo.com',
-					'https://directus-sy.eltamaprimaindo.com',
 					'https://tiles.openfreemap.org',
 					'https://*.googleapis.com',
 					'https://identitytoolkit.googleapis.com',

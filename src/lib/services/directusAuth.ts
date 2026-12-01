@@ -1,39 +1,18 @@
 import { secureDirectusFetch } from './secureDirectus';
 
-const DIRECTUS_URL = import.meta.env.VITE_DIRECTUS_API_URL;
-
 /**
- * Login ke Directus dengan email + password user.
- * Mengembalikan access_token jika berhasil, null jika gagal.
+ * @deprecated Autentikasi sekarang menggunakan Firebase Auth + proxy /api/directus/*.
+ * Dipertahankan sebagai no-op agar tidak ada koneksi browser langsung ke host Directus.
  */
-export async function loginDirectus(email: string, password: string): Promise<string | null> {
-	try {
-		const res = await fetch(`${DIRECTUS_URL}/auth/login`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ email, password })
-		});
-		if (!res.ok) return null;
-		const data = await res.json();
-		return data.data?.access_token ?? null;
-	} catch {
-		return null;
-	}
+export async function loginDirectus(_email: string, _password: string): Promise<string | null> {
+	return null;
 }
 
 /**
- * Logout dari Directus — invalidasi token user.
+ * @deprecated Autentikasi sekarang menggunakan Firebase Auth + proxy /api/directus/*.
  */
-export async function logoutDirectus(token: string): Promise<void> {
-	try {
-		await fetch(`${DIRECTUS_URL}/auth/logout`, {
-			method: 'POST',
-			headers: {
-				'Authorization': `Bearer ${token}`,
-				'Content-Type': 'application/json'
-			}
-		});
-	} catch { /* abaikan error logout */ }
+export async function logoutDirectus(_token: string): Promise<void> {
+	// no-op
 }
 
 /**

@@ -19,8 +19,6 @@
 	import { readItem } from '@directus/sdk';
 	import { compressPhoto } from '$lib/utils/photoCompress';
 
-	const DIRECTUS_URL = import.meta.env.VITE_DIRECTUS_API_URL;
-
 	let ticketId = $derived($page.params.id as string);
 
 	let loading = $state(true);
@@ -481,11 +479,11 @@
 											{#if l.lampiran}
 												<div class="mt-1 max-w-full rounded-lg overflow-hidden border border-slate-200 bg-slate-50 cursor-pointer hover:opacity-95 transition-opacity" style="max-height: 120px; display: inline-block;">
 													<img 
-														src="{DIRECTUS_URL}/assets/{l.lampiran}" 
+														src="/api/directus/assets/{l.lampiran}" 
 														alt="Lampiran Progress" 
 														class="object-contain" 
 														style="max-height: 120px; max-width: 100%; display: block;"
-														onclick={() => window.open(`${DIRECTUS_URL}/assets/${l.lampiran}`, '_blank')}
+														onclick={() => window.open(`/api/directus/assets/${l.lampiran}`, '_blank')}
 													/>
 												</div>
 											{/if}
