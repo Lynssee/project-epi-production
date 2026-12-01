@@ -684,6 +684,7 @@
 	}
 
 	async function processSubmit() {
+		if (submitting) return;
 		try {
 			submitting = true;
 

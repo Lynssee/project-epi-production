@@ -7,7 +7,9 @@
 // koleksi approval_requests yang sama, tanpa panggilan cross-app.
 
 import { env } from '$env/dynamic/private';
-import { directusServerJson } from './directus';
+import { directusServerJson, directusServerJsonCached } from './directus';
+
+const WORKFLOW_CACHE_TTL_MS = 5 * 60_000;
 
 export function resolveApprovalCallbackUrl(url?: string | null): string | null {
 	if (!url) return null;
@@ -22,24 +24,28 @@ export function resolveApprovalCallbackUrl(url?: string | null): string | null {
 	return url;
 }
 
-async function logProcessEventServer({ process, instanceId, stage, meta }: {
-	process: string; instanceId: string | number; stage: string; meta?: Record<string, any>;
-}) {
+async function logProcessEventsServer(
+	events: Array<{ process: string; instanceId: string | number; stage: string; meta?: Record<string, any> }>
+) {
+	if (!events.length) return;
+	const nowIso = new Date().toISOString();
 	try {
 		await directusServerJson('/items/process_event_log', {
 			method: 'POST',
-			body: JSON.stringify({
-				process_code: process,
-				instance_id: String(instanceId),
-				instance_ref: `approval_requests:${instanceId}`,
-				stage_key: stage,
-				event_ts: new Date().toISOString(),
-				source: 'live',
-				meta: meta || null
-			})
+			body: JSON.stringify(
+				events.map(({ process, instanceId, stage, meta }) => ({
+					process_code: process,
+					instance_id: String(instanceId),
+					instance_ref: `approval_requests:${instanceId}`,
+					stage_key: stage,
+					event_ts: nowIso,
+					source: 'live',
+					meta: meta || null
+				}))
+			)
 		});
 	} catch (e: any) {
-		console.warn('[approvalSubmit] logProcessEvent gagal (diabaikan):', e?.message || e);
+		console.warn('[approvalSubmit] logProcessEvents gagal (diabaikan):', e?.message || e);
 	}
 }
 
@@ -77,7 +83,9 @@ async function fetchActiveWorkflowForModule(moduleKey: string) {
 	const wfFilter = encodeURIComponent(
 		JSON.stringify({ _and: [{ module_key: { _eq: moduleKey } }, { is_active: { _eq: true } }] })
 	);
-	const wfData = await directusServerJson(`/items/approval_workflows?filter=${wfFilter}&limit=1&fields=id`);
+	const wfData = await directusServerJsonCached(`/items/approval_workflows?filter=${wfFilter}&limit=1&fields=id`, {
+		ttlMs: WORKFLOW_CACHE_TTL_MS
+	});
 	return wfData?.data?.[0] || null;
 }
 
@@ -125,8 +133,10 @@ export async function createApprovalRequest({
 
 	if (created?.data?.id) {
 		const meta = { module_key: moduleKey, department_key: departmentKey || null };
-		logProcessEventServer({ process: 'APPROVAL_SLA', instanceId: created.data.id, stage: 'masuk_antrean', meta });
-		logProcessEventServer({ process: 'APPROVAL_SLA', instanceId: created.data.id, stage: 'diajukan', meta });
+		void logProcessEventsServer([
+			{ process: 'APPROVAL_SLA', instanceId: created.data.id, stage: 'masuk_antrean', meta },
+			{ process: 'APPROVAL_SLA', instanceId: created.data.id, stage: 'diajukan', meta }
+		]);
 	}
 
 	return created?.data;

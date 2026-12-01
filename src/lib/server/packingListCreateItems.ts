@@ -9,7 +9,7 @@
 // (jalur item RAB) di packingListSubmit.ts.
 
 import { env } from '$env/dynamic/private';
-import { directusServerJson } from './directus';
+import { directusServerJson, directusServerJsonCached } from './directus';
 import { createApprovalRequest } from './approvalSubmit';
 import { createMasterPengajuanEntry } from './masterPengajuanSubmit';
 import { evaluateFieldPLGatesWithDisiplin } from './gates/plDisiplinFieldGates';
@@ -19,11 +19,15 @@ import { notifyFieldAnomaly } from './gates/plFieldAnomalyNotify';
 import { resolvePackingModuleKey } from './packingListSubmit';
 import { formatPlTitle, resolveProjectTitleParts } from './approvalTitle';
 
+const CONFIG_CACHE_TTL_MS = 5 * 60_000;
+const BATCH_INSERT_TIMEOUT_MS = 30_000;
+
 /** PRJ-11 / K9: ambang barang di luar RAP yang wajib naik ke tier Direktur (app_settings project.pl_non_rap_direktur_above). */
 async function readNonRapDirekturThreshold(): Promise<number | null> {
 	try {
-		const res: any = await directusServerJson(
-			'/items/app_settings?filter[module][_eq]=project&filter[setting_key][_eq]=pl_non_rap_direktur_above&fields=setting_value&limit=1'
+		const res: any = await directusServerJsonCached(
+			'/items/app_settings?filter[module][_eq]=project&filter[setting_key][_eq]=pl_non_rap_direktur_above&fields=setting_value&limit=1',
+			{ ttlMs: CONFIG_CACHE_TTL_MS }
 		);
 		const raw = res?.data?.[0]?.setting_value;
 		const n = Number(raw);
@@ -133,20 +137,25 @@ export async function createPackingItemsRequest({
 	// Early warning n8n bila qty ekstrem (best-effort, dedupe; biaya API nol bila webhook belum diset) — tidak menahan pengajuan.
 	void notifyFieldAnomaly(gateRows, directusServerJson, { source: 'field_create_items' });
 
-	// --- Buat baris project_budgets: SATU batch POST (array) — bukan satu POST per item (PRJ-11) ---
+	// --- Pre-fetch referensi secara paralel SEBELUM batch POST agar pasca-insert langsung ke approval_requests ---
 	const now = new Date().toISOString();
 	const masterIds = [...new Set(clean.map((it) => it.identitas_barang_id).filter(Boolean))];
 	const masterMap = new Map<number, any>();
-	if (masterIds.length > 0) {
-		try {
-			const mRes: any = await directusServerJson(
-				`/items/identitas_barang?filter[id][_in]=${masterIds.join(',')}&fields=id,avg_cost,harga_beli,is_borrowable&limit=-1`
-			);
-			for (const m of mRes?.data || []) masterMap.set(m.id, m);
-		} catch (e: any) {
-			console.warn('[packingListCreateItems] Gagal fetch master avg_cost (fallback ke unit_price klien):', e?.message);
-		}
-	}
+	const needProjectParts = !projectName || !pic;
+	const [mRes, nonRapThreshold, proj] = await Promise.all([
+		masterIds.length > 0
+			? directusServerJson(
+					`/items/identitas_barang?filter[id][_in]=${masterIds.join(',')}&fields=id,avg_cost,harga_beli,is_borrowable&limit=-1`
+				).catch((e: any) => {
+					console.warn('[packingListCreateItems] Gagal fetch master avg_cost (fallback ke unit_price klien):', e?.message);
+					return null;
+				})
+			: Promise.resolve(null),
+		readNonRapDirekturThreshold(),
+		needProjectParts ? resolveProjectTitleParts(projectId) : Promise.resolve({ label: projectName || `Project #${projectId}`, leader: pic || null })
+	]);
+	for (const m of mRes?.data || []) masterMap.set(m.id, m);
+
 	const priceOf = (it: NewPackingItem) => {
 		const clientPrice = Math.max(0, num(it.unit_price));
 		if (clientPrice > 0) return clientPrice;
@@ -157,6 +166,36 @@ export async function createPackingItemsRequest({
 		}
 		return 0;
 	};
+
+	// --- Nominal approval = Σ qty × estimasi; barang di luar RAP ditandai di judul/ringkasan ---
+	const totalAmount = clean.reduce((sum, it) => sum + num(it.qty) * priceOf(it), 0);
+	const noEstimate = clean.filter((it) => priceOf(it) <= 0).length;
+	const rpFmt = (n: number) => 'Rp ' + Math.round(n).toLocaleString('id-ID');
+	const materialNames = clean.map((i) => i.material_name).filter(Boolean).slice(0, 3).join(', ');
+	const summary = [
+		`${clean.length} barang di luar RAP (${rpFmt(totalAmount)})`,
+		noEstimate > 0 ? `${noEstimate} belum diberi estimasi harga` : null,
+		pic ? `Diajukan oleh ${pic}` : null,
+		materialNames || null
+	].filter(Boolean).join(' · ');
+
+	// PRJ-27: judul informatif (nama proyek dari DB hanya bila `projectName`/`pic` klien kosong).
+	const plTitle = formatPlTitle({
+		projectLabel: projectName || proj.label,
+		itemCount: clean.length,
+		total: totalAmount,
+		leader: pic || proj.leader,
+		suffix: 'di luar RAP'
+	});
+
+	// Resolusi tier approval sebelum insert — memakai cache konfigurasi, sehingga bila gagal tidak perlu rollback baris baru.
+	const baseKey = await resolvePackingModuleKey(totalAmount);
+	const moduleKey = nonRapThreshold !== null && totalAmount >= nonRapThreshold && !baseKey.endsWith('.direktur')
+		? 'packing_list.project.direktur'
+		: baseKey;
+
+	// --- Buat baris project_budgets: SATU batch POST (array) dengan ?fields=id (hemat readMany 55 kolom × N) ---
+	// Opsi 1A: langsung simpan packing_status='queued' (menggantikan Flow mark_queued per-baris yang memicu badai write SQLite).
 	const rows = clean.map((item) => ({
 		project_id: projectId,
 		budget_category: item.budget_category || 'packing_supplier',
@@ -170,7 +209,7 @@ export async function createPackingItemsRequest({
 		variance: 0,
 		description: item.description || item.material_name,
 		pic,
-		packing_status: 'requested',
+		packing_status: 'queued',
 		qty_sudah_dikirim: 0,
 		requested_at: now,
 		...(item.note ? { note: item.note } : {}),
@@ -178,7 +217,11 @@ export async function createPackingItemsRequest({
 		...(item.no_item_needed ? { no_item_needed: true } : {}),
 		...(item.is_manpower ? { is_manpower: true } : {})
 	}));
-	const createdRes: any = await directusServerJson('/items/project_budgets', { method: 'POST', body: JSON.stringify(rows) });
+	const createdRes: any = await directusServerJson('/items/project_budgets?fields=id', {
+		method: 'POST',
+		body: JSON.stringify(rows),
+		timeoutMs: BATCH_INSERT_TIMEOUT_MS
+	});
 	const created: any[] = Array.isArray(createdRes?.data) ? createdRes.data : createdRes?.data ? [createdRes.data] : [];
 	const ids = created.map((c) => c?.id).filter(Boolean);
 	if (ids.length !== clean.length) {
@@ -187,35 +230,9 @@ export async function createPackingItemsRequest({
 		throw new Error('Gagal membuat item packing list (jumlah baris tidak sesuai) — tidak ada yang dikirim, silakan coba lagi.');
 	}
 
-	// --- Nominal approval = Σ qty × estimasi; barang di luar RAP ditandai di judul/ringkasan ---
-	const totalAmount = clean.reduce((sum, it) => sum + num(it.qty) * priceOf(it), 0);
-	const noEstimate = clean.filter((it) => priceOf(it) <= 0).length;
-	const rpFmt = (n: number) => 'Rp ' + Math.round(n).toLocaleString('id-ID');
-	const materialNames = clean.map((i) => i.material_name).filter(Boolean).slice(0, 3).join(', ');
-	const summary = [
-		`${ids.length} barang di luar RAP (${rpFmt(totalAmount)})`,
-		noEstimate > 0 ? `${noEstimate} belum diberi estimasi harga` : null,
-		pic ? `Diajukan oleh ${pic}` : null,
-		materialNames || null
-	].filter(Boolean).join(' · ');
-
 	// --- Daftarkan approval. GAGAL = rollback + error ke user (dulu: diabaikan → item 'requested' tanpa approval, tak terlihat siapa pun) ---
 	let approvalRequestId: string | null = null;
-	// PRJ-27: judul informatif (nama proyek dari DB bila `projectName` klien kosong).
-	const proj = await resolveProjectTitleParts(projectId);
-	const plTitle = formatPlTitle({
-		projectLabel: projectName || proj.label,
-		itemCount: ids.length,
-		total: totalAmount,
-		leader: pic || proj.leader,
-		suffix: 'di luar RAP'
-	});
 	try {
-		const nonRapThreshold = await readNonRapDirekturThreshold();
-		const baseKey = await resolvePackingModuleKey(totalAmount);
-		const moduleKey = nonRapThreshold !== null && totalAmount >= nonRapThreshold && !baseKey.endsWith('.direktur')
-			? 'packing_list.project.direktur'
-			: baseKey;
 		const approvalRequest = await createApprovalRequest({
 			moduleKey,
 			sourceCollection: 'project_budgets',

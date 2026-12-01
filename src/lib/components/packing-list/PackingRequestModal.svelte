@@ -552,6 +552,7 @@
 	}
 
 	async function processSubmit() {
+		if (submitting) return;
 		submitting = true;
 		try {
 			const pic = currentKaryawanName || 'Leader';

@@ -12,7 +12,7 @@
 // di approval_matrix — sama seperti requisition.project.
 
 import { env } from '$env/dynamic/private';
-import { directusServerJson } from './directus';
+import { directusServerJson, directusServerJsonCached } from './directus';
 import { createApprovalRequest } from './approvalSubmit';
 import { createMasterPengajuanEntry } from './masterPengajuanSubmit';
 import { evaluateFieldPLGatesWithDisiplin } from './gates/plDisiplinFieldGates';
@@ -21,6 +21,8 @@ import { notifyFieldAnomaly } from './gates/plFieldAnomalyNotify';
 import { formatPlTitle, resolveProjectTitleParts } from './approvalTitle';
 
 const num = (v: any) => parseFloat(v || 0) || 0;
+const CONFIG_CACHE_TTL_MS = 5 * 60_000;
+const BATCH_PATCH_TIMEOUT_MS = 30_000;
 
 // decideApprovalRequest() (erp-epi-1) memanggil fetch(callback_url) polos dari
 // server — harus absolute URL. erp-epi-1 live di internal.eltamaprimaindo.com.
@@ -29,8 +31,9 @@ const ERP_EPI_1_ORIGIN = env.ERP_EPI1_BASE_URL || (process.env.NODE_ENV === 'pro
 export async function resolvePackingModuleKey(totalAmount: number) {
 	const base = 'packing_list.project';
 	const direkturKey = `${base}.direktur`;
-	const res: any = await directusServerJson(
-		`/items/approval_matrix?limit=1&fields=min_amount&filter[module_key][_eq]=${direkturKey}&filter[min_amount][_nnull]=true&sort=min_amount`
+	const res: any = await directusServerJsonCached(
+		`/items/approval_matrix?limit=1&fields=min_amount&filter[module_key][_eq]=${direkturKey}&filter[min_amount][_nnull]=true&sort=min_amount`,
+		{ ttlMs: CONFIG_CACHE_TTL_MS }
 	);
 	const threshold = res?.data?.[0]?.min_amount;
 	if (threshold != null && totalAmount >= parseFloat(threshold)) return direkturKey;
@@ -56,14 +59,18 @@ function amountInRange(amount: number | null, minAmount: any, maxAmount: any) {
  */
 async function resolveApproverIds(moduleKey: string, departmentKey: string | null | undefined, amount: number) {
 	const deptNorm = normalizeDeptKey(departmentKey);
-	const matrixRes: any = await directusServerJson(
-		`/items/approval_matrix?limit=-1&filter[is_active][_eq]=true&filter[_or][0][module_key][_eq]=${moduleKey}&filter[_or][1][module_key][_eq]=*`
+	const matrixRes: any = await directusServerJsonCached(
+		`/items/approval_matrix?limit=-1&filter[is_active][_eq]=true&filter[_or][0][module_key][_eq]=${moduleKey}&filter[_or][1][module_key][_eq]=*`,
+		{ ttlMs: CONFIG_CACHE_TTL_MS }
 	);
 	const matrixRows: any[] = matrixRes?.data || [];
 	const matched = matrixRows.filter((row) => amountInRange(amount, row.min_amount, row.max_amount));
 	if (!matched.length) return [];
 
-	const karyawanRes: any = await directusServerJson(`/items/karyawan?limit=-1&filter[status][_eq]=On&fields=id,divisi,jabatan_id`);
+	const karyawanRes: any = await directusServerJsonCached(
+		`/items/karyawan?limit=-1&filter[status][_eq]=On&fields=id,divisi,jabatan_id`,
+		{ ttlMs: CONFIG_CACHE_TTL_MS }
+	);
 	const allKaryawan: any[] = karyawanRes?.data || [];
 
 	const approverIds = new Set<number>();
@@ -180,21 +187,28 @@ export async function submitPackingListRequest({
 			: firstRow.project_id
 		: null;
 
-	// 1. Tandai batch sebagai menunggu approval (menggantikan langsung 'requested').
-	await Promise.all(
-		cleanItems.map((it) =>
-			directusServerJson(`/items/project_budgets/${it.id}`, {
-				method: 'PATCH',
-				body: JSON.stringify({ packing_status: 'pending_approval', qty: it.qty })
-			})
-		)
-	);
+	// Pre-fetch moduleKey & judul proyek paralel sebelum PATCH agar pasca-PATCH langsung ke approval_requests.
+	const [moduleKey, proj] = await Promise.all([
+		resolvePackingModuleKey(totalAmount),
+		resolveProjectTitleParts(projectId)
+	]);
+
+	// 1. Tandai batch sebagai menunggu approval lewat SATU batch PATCH (1 transaksi SQLite, bukan N PATCH paralel).
+	await directusServerJson('/items/project_budgets?fields=id', {
+		method: 'PATCH',
+		body: JSON.stringify(
+			cleanItems.map((it) => ({
+				id: it.id,
+				packing_status: 'pending_approval',
+				qty: it.qty
+			}))
+		),
+		timeoutMs: BATCH_PATCH_TIMEOUT_MS
+	});
 
 	// 2. Terbitkan approval_requests yang menaungi seluruh batch.
-	const moduleKey = await resolvePackingModuleKey(totalAmount);
 	const materialNames = rows.map((r) => r.material_name).filter(Boolean).slice(0, 3).join(', ');
 	// PRJ-27: judul memuat nama proyek, jumlah item, nilai, dan pengaju (bukan "Project #id").
-	const proj = await resolveProjectTitleParts(projectId);
 	const plTitle = formatPlTitle({ projectLabel: proj.label, itemCount: cleanItems.length, total: totalAmount, leader: proj.leader });
 	const approvalRequest = await createApprovalRequest({
 		moduleKey,
@@ -226,31 +240,31 @@ export async function submitPackingListRequest({
 
 	// Fase 3: notifikasi in-app (aktif) ke approver yang berwenang -- WA masih
 	// no-op, lihat erp-epi-1/src/lib/server/packingListNotify.js. Best-effort,
-	// tidak pernah menggagalkan submission.
+	// tidak pernah menggagalkan submission. Dikirim 1 batch POST (array) agar hemat transaksi SQLite.
 	resolveApproverIds(moduleKey, departmentKey, totalAmount)
-		.then((approverIds) =>
-			Promise.all(
-				approverIds.map((karyawanId) =>
-					directusServerJson('/items/app_notifications', {
-						method: 'POST',
-						body: JSON.stringify({
-							type: 'packing_list_pending_approval',
-							title: 'Pengajuan Packing List Baru',
-							message: `${plTitle} menunggu persetujuan Anda${materialNames ? ` (${materialNames})` : ''}.`,
-							priority: 'medium',
-							department: departmentKey || null,
-							karyawan_id: karyawanId,
-							action_required: true,
-							action_url: '/approval',
-							source_collection: 'project_budgets',
-							source_id: String(cleanItems[0].id),
-							read: false,
-							created_at: new Date().toISOString()
-						})
-					}).catch(() => {})
+		.then((approverIds) => {
+			if (!approverIds.length) return;
+			const createdAt = new Date().toISOString();
+			return directusServerJson('/items/app_notifications', {
+				method: 'POST',
+				body: JSON.stringify(
+					approverIds.map((karyawanId) => ({
+						type: 'packing_list_pending_approval',
+						title: 'Pengajuan Packing List Baru',
+						message: `${plTitle} menunggu persetujuan Anda${materialNames ? ` (${materialNames})` : ''}.`,
+						priority: 'medium',
+						department: departmentKey || null,
+						karyawan_id: karyawanId,
+						action_required: true,
+						action_url: '/approval',
+						source_collection: 'project_budgets',
+						source_id: String(cleanItems[0].id),
+						read: false,
+						created_at: createdAt
+					}))
 				)
-			)
-		)
+			});
+		})
 		.catch((e) => console.warn('[packingListSubmit] gagal notifikasi approver (diabaikan):', e?.message));
 
 	return {
