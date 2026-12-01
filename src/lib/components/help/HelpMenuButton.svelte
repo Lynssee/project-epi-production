@@ -70,18 +70,35 @@
     return terbaik;
   }
 
+  let helpLoading = false;
+  let videoLoaded = $state(false);
+  let panduanLoaded = $state(false);
+
   async function muatPanduanDariDirectus() {
+    if (panduanLoaded) return;
     const res = await fetchPanduanContent();
-    if (!res.success || !res.data?.modulDokumentasi?.length) return; // fallback: biarkan hardcoded aktif
-    modulDokumentasi = res.data.modulDokumentasi;
+    if (!res.success) return; // offline/error: biarkan hardcoded aktif & boleh dicoba lagi nanti
+    panduanLoaded = true;
+    if (res.data?.modulDokumentasi?.length) {
+      modulDokumentasi = res.data.modulDokumentasi;
+    }
   }
 
   let modulKonteks = $derived(browser ? resolveModulByPathname(page.url.pathname, modulDokumentasi) : null);
   let flowKonteks = $derived(modulKonteks ? MODUL_TO_FLOW[modulKonteks.id] || null : null);
   let videoKonteks = $derived(modulKonteks ? videosByModulSlug[modulKonteks.id] : undefined);
 
+  function ensureHelpLoaded() {
+    if (helpLoading || (videoLoaded && panduanLoaded)) return;
+    helpLoading = true;
+    void Promise.allSettled([muatVideoKonteks(), muatPanduanDariDirectus()]).finally(() => {
+      helpLoading = false;
+    });
+  }
+
   function toggle() {
     open = !open;
+    if (open) ensureHelpLoaded();
   }
 
   function go(href: string) {
@@ -96,6 +113,7 @@
   }
 
   async function muatVideoKonteks() {
+    if (videoLoaded) return;
     const res = await fetchTutorialForMe();
     if (res.success && res.data) {
       const byModul: Record<string, TutorialForMe['videos'][number]> = {};
@@ -103,6 +121,7 @@
         if (!byModul[v.modul_slug]) byModul[v.modul_slug] = v;
       }
       videosByModulSlug = byModul;
+      videoLoaded = true;
     }
   }
 
@@ -114,8 +133,6 @@
 
   onMount(() => {
     if (browser) document.addEventListener('click', handleClickOutside, true);
-    muatVideoKonteks();
-    muatPanduanDariDirectus();
   });
   onDestroy(() => {
     if (browser) document.removeEventListener('click', handleClickOutside, true);

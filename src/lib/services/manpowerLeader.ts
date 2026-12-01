@@ -14,6 +14,16 @@ import { compressPhoto } from '$lib/utils/photoCompress';
 import { watermarkPhoto } from '$lib/utils/photoWatermark';
 import { decodeFlags, encodeCatatan } from '$lib/shared/kioskFlags';
 import { petaStatusIdentitas, type StatusIdentitas } from '$lib/shared/ktpStatus';
+import { TtlCache } from '$lib/shared/ttlCache';
+
+const MANPOWER_LEADER_TTL_MS = 2 * 60 * 1000;
+const manpowerAccountCache = new TtlCache<ManpowerRef | null>({ defaultTtlMs: MANPOWER_LEADER_TTL_MS, maxEntries: 50 });
+const proyekDipimpinCache = new TtlCache<ProyekDipimpin[]>({ defaultTtlMs: MANPOWER_LEADER_TTL_MS, maxEntries: 50 });
+
+export function clearManpowerLeaderClientCache(): void {
+	manpowerAccountCache.clear();
+	proyekDipimpinCache.clear();
+}
 
 export const PERAN_LEADER = 'manpower_leader';
 export const PERAN_WAKIL = 'wakil_leader';
@@ -56,63 +66,75 @@ export async function resolveManpowerForAccount(
 	email: string | null | undefined,
 	karyawanId: number | null | undefined
 ): Promise<ManpowerRef | null> {
+	const emailKey = email ? email.trim().toLowerCase() : '';
+	if (!emailKey && karyawanId == null) return null;
+	const cacheKey = `${emailKey}|${karyawanId ?? ''}`;
 	const fields = ['id', 'nama', 'posisi', 'no_telpon', 'foto'];
-	try {
-		if (email) {
-			const byEmail = await directus.request(
-				readItems('manpower', {
-					filter: { user_email: { _eq: email.toLowerCase() } },
-					fields,
-					limit: 1
-				})
-			);
-			if (byEmail && byEmail.length > 0) return byEmail[0] as ManpowerRef;
-		}
-		if (karyawanId != null) {
-			const byKaryawan = await directus.request(
-				readItems('manpower', {
-					filter: { karyawan_id: { _eq: karyawanId } },
-					fields,
-					limit: 1
-				})
-			);
-			if (byKaryawan && byKaryawan.length > 0) return byKaryawan[0] as ManpowerRef;
-		}
-		return null;
-	} catch (error) {
-		handleDirectusError(error);
-		return null;
-	}
+
+	return manpowerAccountCache.getOrLoad(
+		cacheKey,
+		async () => {
+			try {
+				if (emailKey) {
+					const byEmail = await directus.request(
+						readItems('manpower', {
+							filter: { user_email: { _eq: emailKey } },
+							fields,
+							limit: 1
+						})
+					);
+					if (byEmail && byEmail.length > 0) return byEmail[0] as ManpowerRef;
+				}
+				if (karyawanId != null) {
+					const byKaryawan = await directus.request(
+						readItems('manpower', {
+							filter: { karyawan_id: { _eq: karyawanId } },
+							fields,
+							limit: 1
+						})
+					);
+					if (byKaryawan && byKaryawan.length > 0) return byKaryawan[0] as ManpowerRef;
+				}
+				return null;
+			} catch (error) {
+				handleDirectusError(error);
+				return null;
+			}
+		},
+		{ shouldCache: (row) => row !== null }
+	);
 }
 
 /** Proyek-proyek di mana manpower ini memegang kursi leader atau wakil. */
 export async function getProyekDipimpin(manpowerId: number): Promise<ProyekDipimpin[]> {
 	if (!manpowerId) return [];
-	try {
-		const rows = await directus.request(
-			readItems('projects', {
-				filter: {
-					_or: [
-						{ manpower_leader_id: { _eq: manpowerId } },
-						{ manpower_leader_wakil_id: { _eq: manpowerId } }
-					]
-				},
-				fields: [
-					'id', 'name', 'lokasi', 'status',
-					'geo_lat', 'geo_lng', 'geo_radius_m',
-					'manpower_leader_id', 'manpower_leader_wakil_id'
-				],
-				limit: -1
-			})
-		);
-		return (rows || []).map((p: any) => ({
-			...p,
-			peran: String(idOf(p.manpower_leader_id)) === String(manpowerId) ? PERAN_LEADER : PERAN_WAKIL
-		})) as ProyekDipimpin[];
-	} catch (error) {
-		handleDirectusError(error);
-		return [];
-	}
+	return proyekDipimpinCache.getOrLoad(`proyek:${manpowerId}`, async () => {
+		try {
+			const rows = await directus.request(
+				readItems('projects', {
+					filter: {
+						_or: [
+							{ manpower_leader_id: { _eq: manpowerId } },
+							{ manpower_leader_wakil_id: { _eq: manpowerId } }
+						]
+					},
+					fields: [
+						'id', 'name', 'lokasi', 'status',
+						'geo_lat', 'geo_lng', 'geo_radius_m',
+						'manpower_leader_id', 'manpower_leader_wakil_id'
+					],
+					limit: -1
+				})
+			);
+			return (rows || []).map((p: any) => ({
+				...p,
+				peran: String(idOf(p.manpower_leader_id)) === String(manpowerId) ? PERAN_LEADER : PERAN_WAKIL
+			})) as ProyekDipimpin[];
+		} catch (error) {
+			handleDirectusError(error);
+			return [];
+		}
+	});
 }
 
 /**

@@ -6,6 +6,22 @@
 // { success: false }, pemanggil WAJIB tetap fallback ke panduan.ts hardcoded.
 
 import { auth } from '$lib/firebase';
+import { TtlCache } from '$lib/shared/ttlCache';
+
+const PANDUAN_CONTENT_CLIENT_TTL_MS = 5 * 60 * 1000;
+type PanduanContentResponse = {
+	success: boolean;
+	data?: { kategoriModul: PanduanContentKategori[]; modulDokumentasi: PanduanContentModul[] };
+	error?: string;
+};
+const panduanContentCache = new TtlCache<PanduanContentResponse>({
+	defaultTtlMs: PANDUAN_CONTENT_CLIENT_TTL_MS,
+	maxEntries: 4
+});
+
+export function clearPanduanContentCache(): void {
+	panduanContentCache.clear();
+}
 
 export interface PanduanContentModul {
 	id: string;
@@ -73,20 +89,26 @@ export async function removePanduanBookmark(modulSlug: string): Promise<{ succes
 	}
 }
 
-export async function fetchPanduanContent(): Promise<{
-	success: boolean;
-	data?: { kategoriModul: PanduanContentKategori[]; modulDokumentasi: PanduanContentModul[] };
-	error?: string;
-}> {
-	try {
-		const user = auth.currentUser;
-		if (!user) return { success: false, error: 'Belum login' };
-		const idToken = await user.getIdToken();
-		const res = await fetch('/api/panduan/content', { headers: { Authorization: `Bearer ${idToken}` } });
-		const data = await res.json().catch(() => null);
-		if (!res.ok || !data?.success) return { success: false, error: data?.message || `Gagal memuat panduan (${res.status})` };
-		return { success: true, data: data.data };
-	} catch (e) {
-		return { success: false, error: e instanceof Error ? e.message : 'Gagal memuat panduan' };
-	}
+export async function fetchPanduanContent(opts?: { force?: boolean }): Promise<PanduanContentResponse> {
+	const load = async (): Promise<PanduanContentResponse> => {
+		try {
+			const user = auth.currentUser;
+			if (!user) return { success: false, error: 'Belum login' };
+			const idToken = await user.getIdToken();
+			const res = await fetch('/api/panduan/content', { headers: { Authorization: `Bearer ${idToken}` } });
+			const data = await res.json().catch(() => null);
+			if (!res.ok || !data?.success) return { success: false, error: data?.message || `Gagal memuat panduan (${res.status})` };
+			return { success: true, data: data.data };
+		} catch (e) {
+			return { success: false, error: e instanceof Error ? e.message : 'Gagal memuat panduan' };
+		}
+	};
+
+	const uid = auth.currentUser?.uid || '';
+	if (!uid) return load();
+
+	return panduanContentCache.getOrLoad(`panduan:${uid}`, load, {
+		force: opts?.force,
+		shouldCache: (res) => res.success === true
+	});
 }

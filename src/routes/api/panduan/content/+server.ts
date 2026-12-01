@@ -14,12 +14,33 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authenticateEss } from '$lib/server/ess/attendanceGuard';
 import { directusServerJson } from '$lib/server/directus';
+import { createServerCache } from '$lib/server/serverCache';
 
 const TARGET_APP = 'project-epi';
+const PANDUAN_CACHE_TTL_MS = 5 * 60 * 1000;
 
-export const GET: RequestHandler = async (event) => {
-	await authenticateEss(event);
+interface PanduanPayload {
+	kategoriModul: Array<{ id: string; label: string; emoji: string }>;
+	modulDokumentasi: Array<{
+		id: string;
+		nama: string;
+		kategori: string;
+		deskripsi: string;
+		icon: string;
+		href: string;
+		langkah: any[];
+		faq: any[];
+	}>;
+}
 
+const contentCache = createServerCache<PanduanPayload>({ defaultTtlMs: PANDUAN_CACHE_TTL_MS, maxEntries: 4 });
+
+/** Untuk unit test / invalidasi cache konten panduan. */
+export function _clearPanduanContentCache(): void {
+	contentCache.clear();
+}
+
+async function loadPublishedPanduanContent(): Promise<PanduanPayload> {
 	const appFilter = `${TARGET_APP},both`;
 
 	const [catsRes, modsRes] = await Promise.all([
@@ -59,6 +80,16 @@ export const GET: RequestHandler = async (event) => {
 	}));
 
 	const kategoriModul = cats.map((c) => ({ id: c.slug, label: c.nama, emoji: c.emoji || '' }));
+	return { kategoriModul, modulDokumentasi };
+}
 
-	return json({ success: true, data: { kategoriModul, modulDokumentasi } });
+export const GET: RequestHandler = async (event) => {
+	await authenticateEss(event);
+
+	const data = await contentCache.getOrLoad(`published:${TARGET_APP}`, loadPublishedPanduanContent);
+
+	return json(
+		{ success: true, data },
+		{ headers: { 'Cache-Control': 'private, max-age=120, stale-while-revalidate=300' } }
+	);
 };

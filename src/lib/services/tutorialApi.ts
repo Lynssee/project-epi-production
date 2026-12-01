@@ -4,6 +4,18 @@
 // Pola sama dengan services/ess/cuti.ts.
 
 import { auth } from '$lib/firebase';
+import { TtlCache } from '$lib/shared/ttlCache';
+
+const TUTORIAL_CLIENT_TTL_MS = 2 * 60 * 1000;
+type TutorialForMeResult = { success: boolean; data?: TutorialForMe; error?: string };
+const tutorialForMeCache = new TtlCache<TutorialForMeResult>({
+	defaultTtlMs: TUTORIAL_CLIENT_TTL_MS,
+	maxEntries: 10
+});
+
+export function clearTutorialForMeCache(): void {
+	tutorialForMeCache.clear();
+}
 
 export interface TutorialRoleMapRow {
 	id: number;
@@ -50,16 +62,26 @@ async function getIdToken(): Promise<string> {
 	return user.getIdToken();
 }
 
-export async function fetchTutorialForMe(): Promise<{ success: boolean; data?: TutorialForMe; error?: string }> {
-	try {
-		const idToken = await getIdToken();
-		const res = await fetch('/api/tutorial/for-me', { headers: { Authorization: `Bearer ${idToken}` } });
-		const data = await res.json().catch(() => null);
-		if (!res.ok) return { success: false, error: data?.message || `Gagal memuat tutorial (${res.status})` };
-		return { success: true, data: data?.data || { posisiId: null, roleMap: [], videos: [], progress: [] } };
-	} catch (e) {
-		return { success: false, error: e instanceof Error ? e.message : 'Gagal memuat tutorial' };
-	}
+export async function fetchTutorialForMe(opts?: { force?: boolean }): Promise<TutorialForMeResult> {
+	const load = async (): Promise<TutorialForMeResult> => {
+		try {
+			const idToken = await getIdToken();
+			const res = await fetch('/api/tutorial/for-me', { headers: { Authorization: `Bearer ${idToken}` } });
+			const data = await res.json().catch(() => null);
+			if (!res.ok) return { success: false, error: data?.message || `Gagal memuat tutorial (${res.status})` };
+			return { success: true, data: data?.data || { posisiId: null, roleMap: [], videos: [], progress: [] } };
+		} catch (e) {
+			return { success: false, error: e instanceof Error ? e.message : 'Gagal memuat tutorial' };
+		}
+	};
+
+	const uid = auth.currentUser?.uid || '';
+	if (!uid) return load();
+
+	return tutorialForMeCache.getOrLoad(`tutorial:${uid}`, load, {
+		force: opts?.force,
+		shouldCache: (res) => res.success === true
+	});
 }
 
 export interface ProjectSopNote {
@@ -111,6 +133,7 @@ export async function recordTutorialProgress(params: { tutorialRef: string; jeni
 		});
 		const data = await res.json().catch(() => null);
 		if (!res.ok || data?.success === false) return { success: false, error: data?.message || data?.error };
+		clearTutorialForMeCache();
 		return { success: true, data: data?.data };
 	} catch (e) {
 		return { success: false, error: e instanceof Error ? e.message : 'Gagal mencatat progress' };

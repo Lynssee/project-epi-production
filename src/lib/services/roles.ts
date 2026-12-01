@@ -1,6 +1,14 @@
 import directus, { handleDirectusError } from './directus';
 import { readItems } from '@directus/sdk';
 import type { FeatureKey } from '$lib/constants/permissions';
+import { TtlCache } from '$lib/shared/ttlCache';
+
+const ROLES_CACHE_TTL_MS = 5 * 60 * 1000;
+const rolesCache = new TtlCache<AppRole[]>({ defaultTtlMs: ROLES_CACHE_TTL_MS, maxEntries: 2 });
+
+export function clearAppRolesCache(): void {
+	rolesCache.clear();
+}
 
 export interface AppRole {
 	id: string; // Document ID (e.g., 'super_admin' or numeric ID from posisi)
@@ -15,25 +23,31 @@ export interface AppRole {
 	updatedAt?: any;
 }
 
-export async function getAppRoles(): Promise<AppRole[]> {
-	try {
-		const result = await directus.request(
-			readItems('posisi', {
-				limit: -1,
-				fields: ['id', 'nama_posisi', 'permissions', 'is_system_role', 'role_description']
-			})
-		);
-		return (result || []).map((p: any) => ({
-			id: String(p.id),
-			label: p.nama_posisi || String(p.id),
-			desc: p.role_description || '',
-			permissions: Array.isArray(p.permissions) ? p.permissions : [],
-			isSystem: !!p.is_system_role
-		}));
-	} catch (error) {
-		console.error('Gagal memuat roles dari Directus posisi:', error);
-		return [];
-	}
+export async function getAppRoles(opts?: { force?: boolean }): Promise<AppRole[]> {
+	return rolesCache.getOrLoad(
+		'all',
+		async () => {
+			try {
+				const result = await directus.request(
+					readItems('posisi', {
+						limit: -1,
+						fields: ['id', 'nama_posisi', 'permissions', 'is_system_role', 'role_description']
+					})
+				);
+				return (result || []).map((p: any) => ({
+					id: String(p.id),
+					label: p.nama_posisi || String(p.id),
+					desc: p.role_description || '',
+					permissions: Array.isArray(p.permissions) ? p.permissions : [],
+					isSystem: !!p.is_system_role
+				}));
+			} catch (error) {
+				console.error('Gagal memuat roles dari Directus posisi:', error);
+				return [];
+			}
+		},
+		{ force: opts?.force, shouldCache: (arr) => arr.length > 0 }
+	);
 }
 
 export async function getAppRoleById(id: string): Promise<AppRole | null> {

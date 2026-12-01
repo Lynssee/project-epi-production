@@ -5,6 +5,7 @@
 
 import { openPlaceholderWindow } from '$lib/utils/openWindowAsync';
 import { auth } from '$lib/firebase';
+import { clearDataLengkapClientCache } from '$lib/services/ess/dataKelengkapan';
 
 export interface EssDokumen {
 	id: number;
@@ -66,6 +67,7 @@ export async function uploadDokumen(tipeDokumen: string, file: File): Promise<{ 
 		body: formData
 	});
 	if (!res.ok) throw new Error(await parseErrorMessage(res));
+	clearDataLengkapClientCache();
 	return res.json();
 }
 

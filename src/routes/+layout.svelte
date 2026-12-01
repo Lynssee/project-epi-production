@@ -7,9 +7,13 @@
 	import { goto } from '$app/navigation';
 	import { authStore } from '$lib/stores/auth';
 	import { getAppUserById } from '$lib/services/users';
-	import { getKaryawanByEmail } from '$lib/services/karyawan';
-	import { resolveManpowerForAccount, getProyekDipimpin } from '$lib/services/manpowerLeader';
+	import { getKaryawanByEmail, clearKaryawanClientCache } from '$lib/services/karyawan';
+	import { resolveManpowerForAccount, getProyekDipimpin, clearManpowerLeaderClientCache } from '$lib/services/manpowerLeader';
 	import { loadRoles, getRoleById } from '$lib/stores/roles';
+	import { clearAppRolesCache } from '$lib/services/roles';
+	import { clearTutorialForMeCache } from '$lib/services/tutorialApi';
+	import { clearPanduanContentCache } from '$lib/services/panduanApi';
+	import { clearDataLengkapClientCache } from '$lib/services/ess/dataKelengkapan';
 	import Toast from '$lib/components/Toast.svelte';
 	// Import per-ikon (bukan barrel) — layout ini termuat di SETIAP halaman termasuk /login (rencana v2, T-3/1.3).
 	import { themeMode, loadThemeMode } from '$lib/stores/themeStore';
@@ -286,9 +290,17 @@
 				}
 
 				watchUserDoc(user.uid);
-			} else if (unsubscribeUserDoc) {
-				unsubscribeUserDoc();
-				unsubscribeUserDoc = null;
+			} else {
+				if (unsubscribeUserDoc) {
+					unsubscribeUserDoc();
+					unsubscribeUserDoc = null;
+				}
+				clearKaryawanClientCache();
+				clearManpowerLeaderClientCache();
+				clearAppRolesCache();
+				clearTutorialForMeCache();
+				clearPanduanContentCache();
+				clearDataLengkapClientCache();
 			}
 
 			authStore.set({

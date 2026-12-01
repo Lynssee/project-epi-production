@@ -7,6 +7,7 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authenticateEss } from '$lib/server/ess/attendanceGuard';
 import { directusServerJson } from '$lib/server/directus';
+import { invalidateTutorialProgressCache } from '../for-me/+server';
 
 export const POST: RequestHandler = async (event) => {
 	const { user } = await authenticateEss(event);
@@ -47,5 +48,6 @@ export const POST: RequestHandler = async (event) => {
 		});
 	}
 
+	invalidateTutorialProgressCache(user.email);
 	return json({ success: true, data: (saved as any)?.data || saved });
 };

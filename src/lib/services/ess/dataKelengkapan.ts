@@ -3,6 +3,14 @@
 // karyawan baru, dipakai DataCompletionCountdown.svelte di dashboard ESS.
 
 import { auth } from '$lib/firebase';
+import { TtlCache } from '$lib/shared/ttlCache';
+
+const CLIENT_TTL_MS = 2 * 60 * 1000;
+const dataLengkapCache = new TtlCache<DataLengkapStatus>({ defaultTtlMs: CLIENT_TTL_MS, maxEntries: 5 });
+
+export function clearDataLengkapClientCache(): void {
+	dataLengkapCache.clear();
+}
 
 export interface KelengkapanMissing {
 	tipe: 'field' | 'dokumen';
@@ -38,11 +46,16 @@ async function parseErrorMessage(res: Response): Promise<string> {
 	}
 }
 
-export async function getDataLengkapStatus(): Promise<DataLengkapStatus> {
-	const idToken = await getIdToken();
-	const res = await fetch('/api/ess/data-lengkap', {
-		headers: { Authorization: `Bearer ${idToken}` }
-	});
-	if (!res.ok) throw new Error(await parseErrorMessage(res));
-	return res.json();
+export async function getDataLengkapStatus(opts?: { force?: boolean }): Promise<DataLengkapStatus> {
+	const load = async (): Promise<DataLengkapStatus> => {
+		const idToken = await getIdToken();
+		const res = await fetch('/api/ess/data-lengkap', {
+			headers: { Authorization: `Bearer ${idToken}` }
+		});
+		if (!res.ok) throw new Error(await parseErrorMessage(res));
+		return res.json();
+	};
+	const uid = auth.currentUser?.uid;
+	if (!uid) return load();
+	return dataLengkapCache.getOrLoad(`lengkap:${uid}`, load, { force: opts?.force });
 }

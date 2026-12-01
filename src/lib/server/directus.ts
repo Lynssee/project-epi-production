@@ -3,12 +3,16 @@
 // Dipakai oleh endpoint /api/ess/* — jangan import dari kode klien.
 
 import { env } from '$env/dynamic/private';
+import { createServerCache, extractDirectusItemPrefix } from './serverCache';
 
 const API_URL = env.DIRECTUS_API_URL || env.VITE_DIRECTUS_API_URL;
 const TOKEN = env.DIRECTUS_TOKEN || env.VITE_DIRECTUS_TOKEN;
 
 const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 30_000;
+const DEFAULT_READ_CACHE_TTL_MS = 60_000;
+
+const readJsonCache = createServerCache<any>({ defaultTtlMs: DEFAULT_READ_CACHE_TTL_MS, maxEntries: 500 });
 
 export interface DirectusFetchOptions {
 	method?: string;
@@ -17,6 +21,25 @@ export interface DirectusFetchOptions {
 	/** Timeout request dalam ms (0 = tanpa batas). Default 20_000 ms. */
 	timeoutMs?: number;
 	signal?: AbortSignal;
+}
+
+export interface DirectusCachedOptions extends DirectusFetchOptions {
+	ttlMs?: number;
+	cacheKey?: string;
+	force?: boolean;
+}
+
+export function clearDirectusReadCache(prefix?: string): void {
+	if (!prefix) {
+		readJsonCache.clear();
+		return;
+	}
+	const itemPrefix = extractDirectusItemPrefix(prefix);
+	if (itemPrefix) {
+		readJsonCache.invalidateMatching((k) => extractDirectusItemPrefix(k) === itemPrefix || k.startsWith(prefix));
+		return;
+	}
+	readJsonCache.invalidateByPrefix(prefix);
 }
 
 function buildSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal | undefined {
@@ -98,7 +121,10 @@ export async function directusServerJson<T = any>(
 			/* non-JSON */
 		}
 
-		if (res.ok) return parsed;
+		if (res.ok) {
+			if (!isIdempotent) clearDirectusReadCache(endpoint);
+			return parsed;
+		}
 
 		if (res.status === 502 && attempt < maxRetries) {
 			await new Promise((r) => setTimeout(r, 1500));
@@ -110,4 +136,24 @@ export async function directusServerJson<T = any>(
 	}
 
 	throw lastError;
+}
+
+/**
+ * Pembacaan JSON opt-in dengan TTL cache server + coalescing in-flight untuk data referensi/konfigurasi.
+ * Jangan dipakai untuk status transaksional per-permintaan (seperti cek absen hari ini).
+ */
+export async function directusServerJsonCached<T = any>(
+	endpoint: string,
+	options: DirectusCachedOptions = {}
+): Promise<T> {
+	const method = (options.method || 'GET').toUpperCase();
+	if (method !== 'GET' && method !== 'HEAD') {
+		return directusServerJson<T>(endpoint, options);
+	}
+	const { ttlMs = DEFAULT_READ_CACHE_TTL_MS, cacheKey = endpoint, force = false, signal: _ignoredSignal, ...fetchOpts } = options;
+	return readJsonCache.getOrLoad(
+		cacheKey,
+		() => directusServerJson<T>(endpoint, fetchOpts),
+		{ ttlMs, force }
+	);
 }

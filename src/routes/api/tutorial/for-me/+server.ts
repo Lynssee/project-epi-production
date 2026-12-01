@@ -9,22 +9,44 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authenticateEss } from '$lib/server/ess/attendanceGuard';
 import { directusServerJson } from '$lib/server/directus';
+import { createServerCache } from '$lib/server/serverCache';
 
 const TARGET_APP = 'project-epi';
 const TUTORIAL_CACHE_TTL_MS = 5 * 60 * 1000;
+const PROGRESS_CACHE_TTL_MS = 60 * 1000;
 const MAX_ROLE_MAP_CACHE = 200;
 
 const roleMapCache = new Map<string, { at: number; rows: any[] }>();
 const roleMapInflight = new Map<string, Promise<any[]>>();
+const progressCache = createServerCache<any[]>({ defaultTtlMs: PROGRESS_CACHE_TTL_MS, maxEntries: 500 });
 let videoCache: { at: number; rows: any[] } | null = null;
 let videoInflight: Promise<any[]> | null = null;
+
+/** Invalidasi cache progress milik satu user (dipanggil setelah POST /api/tutorial/progress). */
+export function invalidateTutorialProgressCache(email: string | null | undefined): void {
+	const key = String(email || '').trim().toLowerCase();
+	if (key) progressCache.invalidate(key);
+}
 
 /** Untuk unit test / invalidasi cache tutorial. */
 export function _clearTutorialForMeCache(): void {
 	roleMapCache.clear();
 	roleMapInflight.clear();
+	progressCache.clear();
 	videoCache = null;
 	videoInflight = null;
+}
+
+async function loadUserProgress(email: string | null | undefined): Promise<any[]> {
+	const clean = String(email || '').trim();
+	if (!clean) return [];
+	const key = clean.toLowerCase();
+	return progressCache.getOrLoad(key, async () => {
+		const res = await directusServerJson<{ data: any[] }>(
+			`/items/tutorial_progress?filter[user_email][_eq]=${encodeURIComponent(clean)}&limit=-1`
+		);
+		return res?.data || [];
+	});
 }
 
 async function loadRoleMap(posisiId: number | string | null): Promise<any[]> {
@@ -79,14 +101,11 @@ export const GET: RequestHandler = async (event) => {
 	const { user, karyawan } = await authenticateEss(event);
 	const posisiId = karyawan?.jabatan_id || null;
 
-	const [roleMap, videos, progressRes] = await Promise.all([
+	const [roleMap, videos, progress] = await Promise.all([
 		loadRoleMap(posisiId),
 		loadTutorialVideos(),
-		user.email
-			? directusServerJson<{ data: any[] }>(`/items/tutorial_progress?filter[user_email][_eq]=${encodeURIComponent(user.email)}&limit=-1`)
-			: Promise.resolve(null)
+		loadUserProgress(user.email)
 	]);
-	const progress = progressRes?.data || [];
 
 	return json({ success: true, data: { posisiId, roleMap, videos, progress } });
 };

@@ -28,7 +28,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { requireUser, type FirebaseVerifiedUser } from '$lib/server/firebaseAuth';
 import { directusServerFetch, directusServerUpload, directusServerJson } from '$lib/server/directus';
 import { recordDirectusRequest, refererPath, type CacheStatus } from '../../health/pulse/directusLatencyTracker';
-import { coalesced, dropInflight } from './coalesce';
+import { coalesced, coalescedRefCached, dropInflight, isProxyRefCacheCollection } from './coalesce';
 import { canViewHseSensitiveFields, stripHseIncidentSensitiveFields } from '$lib/server/hse/hseGuard';
 import { isPettyCashWriteBlocked, isPettyCashReadBlocked, PETTY_CASH_PROXY_BLOCK_MESSAGE } from '$lib/shared/pettyCashRules';
 import { isCultureProxyBlocked, CULTURE_PROXY_BLOCK_MESSAGE, isProxyPathHardDenied, PROXY_HARD_DENY_MESSAGE } from '$lib/shared/cultureProxyRules';
@@ -425,9 +425,15 @@ async function handle(event: RequestEvent): Promise<Response> {
 		let upstream: Response;
 		let cacheStatus: CacheStatus = method === 'GET' || method === 'HEAD' ? 'MISS' : 'BYPASS';
 		if (canCoalesce) {
-			const r = await coalesced(`GET:${upstreamEndpoint}`, doFetch);
-			upstream = r.response;
-			if (r.coalesced) cacheStatus = 'COALESCED';
+			if (!isPersonalizedGetPath(path) && isProxyRefCacheCollection(path)) {
+				const r = await coalescedRefCached(`GET:${upstreamEndpoint}`, path, doFetch);
+				upstream = r.response;
+				cacheStatus = r.status;
+			} else {
+				const r = await coalesced(`GET:${upstreamEndpoint}`, doFetch);
+				upstream = r.response;
+				if (r.coalesced) cacheStatus = 'COALESCED';
+			}
 		} else {
 			upstream = await doFetch();
 		}

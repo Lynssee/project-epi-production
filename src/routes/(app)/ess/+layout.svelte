@@ -4,6 +4,7 @@
 	import { authStore } from '$lib/stores/auth';
 	import { getDataLengkapStatus, type DataLengkapStatus } from '$lib/services/ess/dataKelengkapan';
 	import DataCompletionCountdown from '$lib/components/ess/DataCompletionCountdown.svelte';
+	import { isAttendancePriorityPending, waitForAttendancePriority } from '$lib/utils/essPriority';
 	import { IconLock } from '@tabler/icons-svelte';
 
 	import { onMount } from 'svelte';
@@ -58,12 +59,21 @@
 			const key = String(auth.karyawanId ?? auth.user?.uid ?? 'super');
 			if (loadedFor === key) return;
 			loadedFor = key;
-			try {
-				const res = await getDataLengkapStatus();
-				if (active) status = res;
-			} catch {
-				// Non-fatal (fail-open, konsisten dgn gate lain di proyek ini): status gagal
-				// dimuat -> gate dianggap tidak berlaku, TIDAK memblokir akses.
+			const runFetch = async () => {
+				try {
+					const res = await getDataLengkapStatus();
+					if (active && loadedFor === key) status = res;
+				} catch {
+					// Non-fatal (fail-open, konsisten dgn gate lain di proyek ini): status gagal
+					// dimuat -> gate dianggap tidak berlaku, TIDAK memblokir akses.
+				}
+			};
+			if (isAttendancePriorityPending()) {
+				void waitForAttendancePriority(3000).then(() => {
+					if (active && loadedFor === key) void runFetch();
+				});
+			} else {
+				void runFetch();
 			}
 		});
 		return () => {

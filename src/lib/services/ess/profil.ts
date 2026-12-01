@@ -2,6 +2,7 @@
 // Client-side service ESS Profil — selalu lewat /api/ess/profil.
 
 import { auth } from '$lib/firebase';
+import { clearDataLengkapClientCache } from '$lib/services/ess/dataKelengkapan';
 
 export interface EssProfil {
 	id: number;
@@ -80,5 +81,6 @@ export async function updateProfil(
 		body: JSON.stringify(patch)
 	});
 	if (!res.ok) throw new Error(await parseErrorMessage(res));
+	clearDataLengkapClientCache();
 	return res.json();
 }
