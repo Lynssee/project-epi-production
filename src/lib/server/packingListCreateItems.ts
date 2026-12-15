@@ -8,6 +8,7 @@
 // G_PKL_PROJECT ditegakkan authoritative, sejajar dengan submitPackingListRequest()
 // (jalur item RAB) di packingListSubmit.ts.
 
+import { createHash } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import { directusServerJson, directusServerJsonCached } from './directus';
 import { createApprovalRequest } from './approvalSubmit';
@@ -73,6 +74,40 @@ export interface CreatePackingItemsInput {
 	firebaseUid?: string;
 	/** Alasan terstruktur leader (Skor Keyakinan Kuning/Merah) — dititipkan di payload approval, dibaca ERP saat Dasar Permintaan. */
 	alasanKeyakinan?: { kategori: string; catatan: string } | null;
+	/** Tahap 2: kunci batch idempotency per sesi submit dari klien (kolom project_budgets.submit_batch_key). */
+	submitBatchKey?: string | null;
+}
+
+const MAX_BATCH_KEY_LEN = 64;
+const RECENT_FINGERPRINT_TTL_MS = 60_000;
+const inFlightCreateByKey = new Map<string, Promise<any>>();
+const recentCreateByFingerprint = new Map<string, { at: number; result: { itemIds: any[]; approvalRequestId: string | null; usulanCount: number } }>();
+
+/** Bersihkan cache lock/fingerprint in-memory (khusus unit test). */
+export function clearPackingCreateIdempotencyCache(): void {
+	inFlightCreateByKey.clear();
+	recentCreateByFingerprint.clear();
+}
+
+function sanitizeBatchKey(raw: unknown): string | null {
+	const v = String(raw || '').trim();
+	if (!v || v.length < 8 || v.length > MAX_BATCH_KEY_LEN) return null;
+	if (!/^[a-zA-Z0-9._:-]+$/.test(v)) return null;
+	return v;
+}
+
+function computeBatchFingerprint(projectId: number, requesterId: number, items: Array<{ material_name: string; material_color?: string | null; qty: number; unit: string; description?: string | null }>): string {
+	const canonical = items
+		.map((it) => [
+			String(it.material_name || '').trim().toUpperCase(),
+			String(it.material_color || '').trim().toUpperCase(),
+			num(it.qty),
+			String(it.unit || '').trim().toUpperCase(),
+			String(it.description || '').trim().toUpperCase()
+		].join('|'))
+		.sort()
+		.join('\n');
+	return createHash('sha256').update(`${projectId}|${requesterId}\n${canonical}`).digest('hex');
 }
 
 export async function createPackingItemsRequest({
@@ -84,7 +119,8 @@ export async function createPackingItemsRequest({
 	projectName,
 	overrideAllowed = false,
 	firebaseUid,
-	alasanKeyakinan = null
+	alasanKeyakinan = null,
+	submitBatchKey = null
 }: CreatePackingItemsInput) {
 	if (!projectId) throw new Error('projectId wajib diisi');
 	if (!requesterId) throw new Error('requesterId wajib diisi');
@@ -99,6 +135,82 @@ export async function createPackingItemsRequest({
 		})
 		.filter((it) => it.material_name && num(it.qty) > 0);
 	if (!cleaned.length) throw new Error('Minimal 1 item wajib diisi');
+
+	const batchKey = sanitizeBatchKey(submitBatchKey);
+	const fingerprint = computeBatchFingerprint(projectId, requesterId, cleaned);
+	const lockKey = batchKey ? `key:${batchKey}` : `fp:${fingerprint}`;
+
+	// Lapis 1a: in-memory single-flight lock (menahan klik 2x serentak)
+	const inflight = inFlightCreateByKey.get(lockKey);
+	if (inflight) {
+		const prev = await inflight;
+		return { ...prev, idempotent: true };
+	}
+
+	// Lapis 1b: jendela 60 detik untuk batch identik oleh pengaju & proyek yang sama (menahan submit 2x 40 detik)
+	const nowMs = Date.now();
+	for (const [k, entry] of recentCreateByFingerprint) {
+		if (nowMs - entry.at > RECENT_FINGERPRINT_TTL_MS) recentCreateByFingerprint.delete(k);
+	}
+	const recentHit = recentCreateByFingerprint.get(fingerprint);
+	if (recentHit && nowMs - recentHit.at <= RECENT_FINGERPRINT_TTL_MS) {
+		return { ...recentHit.result, idempotent: true };
+	}
+
+	const run = executeCreatePackingItems({
+		projectId,
+		requesterId,
+		pic,
+		departmentKey,
+		cleaned,
+		projectName,
+		overrideAllowed,
+		firebaseUid,
+		alasanKeyakinan,
+		batchKey,
+		fingerprint
+	}).finally(() => {
+		if (inFlightCreateByKey.get(lockKey) === run) inFlightCreateByKey.delete(lockKey);
+	});
+	inFlightCreateByKey.set(lockKey, run);
+	return run;
+}
+
+async function executeCreatePackingItems({
+	projectId,
+	requesterId,
+	pic,
+	departmentKey,
+	cleaned,
+	projectName,
+	overrideAllowed,
+	firebaseUid,
+	alasanKeyakinan,
+	batchKey,
+	fingerprint
+}: {
+	projectId: number;
+	requesterId: number;
+	pic: string;
+	departmentKey?: string | null;
+	cleaned: Array<NewPackingItem & { material_name: string; description: string }>;
+	projectName?: string | null;
+	overrideAllowed: boolean;
+	firebaseUid?: string;
+	alasanKeyakinan: { kategori: string; catatan: string } | null;
+	batchKey: string | null;
+	fingerprint: string;
+}) {
+	// Lapis 2: cek eksistensi submit_batch_key di Directus (tahan restart / multi-worker)
+	if (batchKey) {
+		const existingRes: any = await directusServerJson(
+			`/items/project_budgets?filter[submit_batch_key][_eq]=${encodeURIComponent(batchKey)}&fields=id&limit=-1`
+		).catch(() => null);
+		const existingIds = (existingRes?.data || []).map((r: any) => r?.id).filter(Boolean);
+		if (existingIds.length > 0) {
+			return { itemIds: existingIds, approvalRequestId: null, usulanCount: 0, idempotent: true };
+		}
+	}
 
 	// Flag non-barang hanya dari baris template di server. Nilai dari klien sengaja dibuang.
 	const tplFlags = await loadTemplateFlags(cleaned.map((it) => it.template_item_id), directusServerJson);
@@ -212,6 +324,7 @@ export async function createPackingItemsRequest({
 		packing_status: 'queued',
 		qty_sudah_dikirim: 0,
 		requested_at: now,
+		...(batchKey ? { submit_batch_key: batchKey } : {}),
 		...(item.note ? { note: item.note } : {}),
 		...(item.identitas_barang_id ? { identitas_barang_id: item.identitas_barang_id } : {}),
 		...(item.no_item_needed ? { no_item_needed: true } : {}),
@@ -279,7 +392,9 @@ export async function createPackingItemsRequest({
 		});
 	}
 
-	return { itemIds: ids, approvalRequestId, usulanCount };
+	const result = { itemIds: ids, approvalRequestId, usulanCount };
+	recentCreateByFingerprint.set(fingerprint, { at: Date.now(), result });
+	return result;
 }
 
 /**

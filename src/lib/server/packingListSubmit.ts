@@ -98,6 +98,23 @@ export interface SubmitPackingListInput {
 	firebaseUid?: string;
 	/** Alasan terstruktur leader (Skor Keyakinan Kuning/Merah) — dititipkan di payload approval, dibaca ERP saat Dasar Permintaan. */
 	alasanKeyakinan?: { kategori: string; catatan: string } | null;
+	/** Tahap 2: kunci batch idempotency per sesi submit dari klien (kolom project_budgets.submit_batch_key). */
+	submitBatchKey?: string | null;
+}
+
+const ACTIVE_PL_STATUSES = new Set(['pending_approval', 'requested', 'queued', 'notified', 'approved', 'partial']);
+const inFlightSubmitByKey = new Map<string, Promise<any>>();
+
+/** Bersihkan lock in-memory submit PL (khusus unit test). */
+export function clearPackingSubmitIdempotencyCache(): void {
+	inFlightSubmitByKey.clear();
+}
+
+function sanitizeSubmitBatchKey(raw: unknown): string | null {
+	const v = String(raw || '').trim();
+	if (!v || v.length < 8 || v.length > 64) return null;
+	if (!/^[a-zA-Z0-9._:-]+$/.test(v)) return null;
+	return v;
 }
 
 /**
@@ -113,18 +130,76 @@ export async function submitPackingListRequest({
 	items,
 	overrideAllowed = false,
 	firebaseUid,
-	alasanKeyakinan = null
+	alasanKeyakinan = null,
+	submitBatchKey = null
 }: SubmitPackingListInput) {
 	if (!requesterId) throw new Error('requesterId wajib diisi');
 	const cleanItems = (items || []).filter((it) => it?.id && num(it.qty) > 0);
 	if (!cleanItems.length) throw new Error('Minimal 1 item pengajuan wajib diisi');
 
+	const batchKey = sanitizeSubmitBatchKey(submitBatchKey);
+	const sortedIdsKey = cleanItems.map((it) => it.id).sort((a, b) => a - b).join(',');
+	const lockKey = batchKey ? `key:${batchKey}` : `ids:${sortedIdsKey}`;
+
+	const inflight = inFlightSubmitByKey.get(lockKey);
+	if (inflight) {
+		const prev = await inflight;
+		return { ...prev, idempotent: true };
+	}
+
+	const run = executeSubmitPackingList({
+		requesterId,
+		departmentKey,
+		cleanItems,
+		overrideAllowed,
+		firebaseUid,
+		alasanKeyakinan,
+		batchKey
+	}).finally(() => {
+		if (inFlightSubmitByKey.get(lockKey) === run) inFlightSubmitByKey.delete(lockKey);
+	});
+	inFlightSubmitByKey.set(lockKey, run);
+	return run;
+}
+
+async function executeSubmitPackingList({
+	requesterId,
+	departmentKey,
+	cleanItems,
+	overrideAllowed,
+	firebaseUid,
+	alasanKeyakinan,
+	batchKey
+}: {
+	requesterId: number;
+	departmentKey?: string | null;
+	cleanItems: { id: number; qty: number }[];
+	overrideAllowed: boolean;
+	firebaseUid?: string;
+	alasanKeyakinan: { kategori: string; catatan: string } | null;
+	batchKey: string | null;
+}) {
 	const ids = cleanItems.map((it) => it.id);
 	const rowsRes: any = await directusServerJson(
-		`/items/project_budgets?filter[id][_in]=${ids.join(',')}&fields=id,project_id,material_name,material_color,budget_category,unit,unit_price,identitas_barang_id,no_item_needed,is_manpower`
+		`/items/project_budgets?filter[id][_in]=${ids.join(',')}&fields=id,project_id,material_name,material_color,budget_category,unit,unit_price,identitas_barang_id,no_item_needed,is_manpower,packing_status,submit_batch_key`
 	);
 	const rows: any[] = rowsRes?.data || [];
 	const rowById = new Map(rows.map((r) => [r.id, r]));
+
+	// Tahap 2: Idempotency & Status Guard — tolak submit ulang item yang sudah aktif (mencegah approval ganda)
+	if (batchKey && rows.length === cleanItems.length && rows.every((r) => r.submit_batch_key === batchKey && r.packing_status === 'pending_approval')) {
+		const totalAmount = cleanItems.reduce((sum, it) => sum + num(it.qty) * num(rowById.get(it.id)?.unit_price), 0);
+		return { itemIds: ids, totalAmount, approvalRequestId: null, idempotent: true };
+	}
+	const alreadySubmitted = rows.filter((r) => ACTIVE_PL_STATUSES.has(String(r.packing_status || '').toLowerCase()));
+	if (alreadySubmitted.length > 0) {
+		const names = alreadySubmitted.slice(0, 3).map((r) => r.material_name || `#${r.id}`).join(', ');
+		const err: any = new Error(
+			`Item berikut sudah diajukan sebelumnya dan sedang diproses (${alreadySubmitted.length} item: ${names}${alreadySubmitted.length > 3 ? ', …' : ''}) — tidak dapat diajukan 2x.`
+		);
+		err.status = 409;
+		throw err;
+	}
 
 	// F0 (Audit & Hardening Gate v2, Path A) — gerbang Packing List sisi lapangan.
 	// Hanya G_PKL_PROJECT (hard) yang bisa memblokir; G_PKL_STOK cuma peringatan.
@@ -200,7 +275,8 @@ export async function submitPackingListRequest({
 			cleanItems.map((it) => ({
 				id: it.id,
 				packing_status: 'pending_approval',
-				qty: it.qty
+				qty: it.qty,
+				...(batchKey ? { submit_batch_key: batchKey } : {})
 			}))
 		),
 		timeoutMs: BATCH_PATCH_TIMEOUT_MS

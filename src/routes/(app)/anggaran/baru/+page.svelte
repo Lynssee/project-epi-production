@@ -251,6 +251,12 @@
 	let tanggalDibutuhkan = $state(new Date(Date.now() - (new Date()).getTimezoneOffset() * 60000).toISOString().split('T')[0]);
 	let notes = $state('');
 	let submitting = $state(false);
+	function makeSubmitKey() {
+		return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+			? crypto.randomUUID()
+			: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+	}
+	let submitIdempotencyKey = $state<string>(makeSubmitKey());
 	let loading = $state(true);
 	let showSuccessModal = $state(false);
 	let createdNomorPengajuan = $state('');
@@ -1199,6 +1205,8 @@
 	}
 
 	async function handleSubmit() {
+		// Tahap 2: kunci submitting SEBELUM await apa pun untuk mencegah double-click / race 5x PA.
+		if (submitting) return;
 		showIssues = true;
 		const issues = collectErrors(validationInput());
 		if (hasBlockingError(issues)) {
@@ -1215,7 +1223,7 @@
 			return;
 		}
 
-		// Gate Feedback Manajerial (G_MGR_FEEDBACK_LOCK): Blokir keras jika ada arahan manajemen yang belum disetujui
+		// Gate Feedback Manajerial (G_MGR_FEEDBACK_LOCK): Blokir cepat di UI (juga ditegakkan otoritatif di server)
 		const feedbackLockGate = preflightResult?.gates?.find((g: any) => g.gate_key === 'G_MGR_FEEDBACK_LOCK' && g.status === 'failed');
 		if (feedbackLockGate) {
 			notify('⛔ Pengajuan ditahan: Terdapat feedback manajerial (G_MGR_FEEDBACK_LOCK) yang belum selesai atau belum diverifikasi direksi.');
@@ -1224,27 +1232,9 @@
 			return;
 		}
 
-		// B.4 — Fail-open bertingkat: nominal besar + pemeriksa gate tak terjangkau ->
-		// bukan blokir, tapi wajib alasan tertulis. Selalu periksa ULANG di sini (bukan
-		// mengandalkan klik manual "Periksa" sebelumnya) supaya sinyal reachability aktual.
-		if (totalAmount > failOpenThreshold) {
-			await handlePeriksaSebelumKirim();
-			if (preflightResult?.available === false) {
-				if (failOpenReason.trim().length < 10) {
-					showFailOpenReasonField = true;
-					notify(
-						'Pemeriksa gate tidak dapat dihubungi saat ini. Karena nominal pengajuan ini besar (> ' + formatCurrency(failOpenThreshold) + '), ' +
-						'tuliskan dulu alasan singkat (minimal 10 karakter) kenapa tetap dikirim tanpa pemeriksaan — ' +
-						'lihat kolom yang baru muncul di atas tombol kirim.'
-					);
-					return;
-				}
-			}
-		}
-
+		submitting = true;
+		submitBlockedError = null;
 		try {
-			submitting = true;
-
 			const mappedItems = validItems.map(it => {
 				return {
 					deskripsi: it.name,
@@ -1259,11 +1249,6 @@
 				};
 			});
 
-			// B.4: alasan fail-open HANYA disertakan bila memang kondisinya terpenuhi (nominal
-			// besar + preflight tak terjangkau saat submit) -- bukan disimpan untuk semua pengajuan.
-			const failOpenExtra = (totalAmount > failOpenThreshold && preflightResult?.available === false && failOpenReason.trim())
-				? { _preflight_fail_open_reason: failOpenReason.trim() }
-				: {};
 			const pernyataanExtra = (gatesButuhPernyataan.length > 0 && hasValidPernyataan(gatePernyataan))
 				? { _gate_pernyataan: { teks: gatePernyataan.trim(), gates: gatesButuhPernyataan.map((g) => g.gate_key), at: new Date().toISOString() } }
 				: {};
@@ -1277,8 +1262,8 @@
 				lampiran_file_ids: uploadedLampiranIds,
 				kategori: kategori,
 				kategori_belanja: selectedCategoryKode,
-				dynamic_fields: (Object.keys(dynamicValues).length > 0 || (bbmSplitEnabled && bbmSplits.length > 0) || Object.keys(failOpenExtra).length > 0 || Object.keys(pernyataanExtra).length > 0)
-					? { ...dynamicValues, ...(bbmSplitEnabled && bbmSplits.length > 0 ? { bbm_splits: bbmSplits } : {}), ...failOpenExtra, ...pernyataanExtra }
+				dynamic_fields: (Object.keys(dynamicValues).length > 0 || (bbmSplitEnabled && bbmSplits.length > 0) || Object.keys(pernyataanExtra).length > 0)
+					? { ...dynamicValues, ...(bbmSplitEnabled && bbmSplits.length > 0 ? { bbm_splits: bbmSplits } : {}), ...pernyataanExtra }
 					: null,
 				urgency: urgency === 'Sangat Urgent' ? 'Very Urgent' : urgency,
 				tujuan_pengajuan: tujuanPengajuan,
@@ -1308,24 +1293,28 @@
 				emergency_cutoff_reason: isEmergencyCutoff ? emergencyCutoffReason.trim() : null
 			};
 
-			const created = await createPengajuanAnggaran(formData, mappedItems, { onWarning: (m) => notify(m, 'error') });
+			const created = await createPengajuanAnggaran(formData, mappedItems, {
+				idempotencyKey: submitIdempotencyKey,
+				onWarning: (m) => notify(m, 'error'),
+				onPreflightUpdate: (pf) => {
+					if (pf) preflightResult = pf;
+				}
+			});
 			if (created) {
 				createdNomorPengajuan = created.nomor_pengajuan;
 				showSuccessModal = true;
+				submitIdempotencyKey = makeSubmitKey();
 				try { localStorage.removeItem(DRAFT_KEY); } catch { /* abaikan */ }
 			} else {
 				notify('Gagal mengirim pengajuan.');
 			}
 		} catch (e: any) {
 			console.error(e);
-			// Fase 2 (F6 di rencana) — gate WAJIB gagal ditolak server tetap dilempar sebagai
-			// Error biasa (createPengajuanAnggaran), tapi tidak lagi notify() polos: disorot di
-			// panel "Syarat Pengajuan" + scroll ke situ, supaya pengaju tahu PERSIS harus
-			// berbuat apa alih-alih membaca kotak dialog lalu bingung.
 			const msg = e?.message || 'Gagal mengirim pengajuan.';
 			if (msg.startsWith('Pengajuan tidak bisa dikirim')) {
 				submitBlockedError = msg;
-				await handlePeriksaSebelumKirim();
+				// Tidak lagi memanggil handlePeriksaSebelumKirim() ulang di sini — preflightResult
+				// sudah diperbarui langsung dari respons 422 server (hemat 2x API call & tidak memicu timeout).
 				document.getElementById('panel-syarat-pengajuan')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 			} else {
 				notify(msg);

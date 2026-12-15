@@ -1,8 +1,7 @@
 import directus, { handleDirectusError } from './directus';
 import { readItems, createItem, updateItem, deleteItem, uploadFiles } from '@directus/sdk';
-import { createPengajuanManpowerRows } from './pengajuanManpower';
+import { getIdToken } from './secureDirectus';
 import { getManpowerSetting, loadManpowerSettings } from './manpowerSettings';
-import { generatePengajuanAnggaranNumber } from './finance';
 
 loadManpowerSettings();
 
@@ -285,65 +284,41 @@ async function createPengajuanForPayrollRun(payroll: any) {
 	const projectId = project?.id ?? payroll.project_id;
 	const assignmentId = typeof payroll.assignment_id === 'object' ? payroll.assignment_id.id : payroll.assignment_id;
 	const namaManpower = manpower?.nama || `Manpower #${manpowerId}`;
-	const periode = `${payroll.periode_mulai || '-'} – ${payroll.periode_selesai || '-'}`;
 
 	try {
-		const nomorPengajuan = await generatePengajuanAnggaranNumber();
-		const pa: any = await directus.request(
-			createItem('pengajuan_anggaran' as any, {
-				nomor_pengajuan: nomorPengajuan,
-				nama_pengaju: 'Sistem Rekap Upah Manpower (Lapangan)',
-				kategori: 'jasa',
-				// Fase 0 (integritas payroll ↔ PA): kategori belanja WAJIB terisi supaya COA
-				// item turun dari coa_debit kategori (6131-001 Biaya Gaji), bukan default 'jasa'.
-				kategori_belanja: 'gaji_manpower',
-				urgency: 'Normal',
-				tujuan_pengajuan: `Upah ${namaManpower} periode ${periode} (slip ${payroll.slip_no || payroll.id})`,
-				payment_method: manpower?.bank_rekening ? 'Transfer' : 'Cash',
-				project_id: projectId || null,
-				lokasi_kebutuhan: project?.lokasi || '',
-				penerima_dana_type: 'individu',
-				penerima_dana_nama: namaManpower,
-				bank_name: manpower?.bank_nama || '',
-				bank_account_number: manpower?.bank_rekening || '',
-				bank_account_name: manpower?.bank_atas_nama || namaManpower,
-				status: 'pending',
-				source: 'lapangan'
+		const token = await getIdToken();
+		const res = await fetch('/api/pengajuan-anggaran/submit', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+			body: JSON.stringify({
+				mode: 'payroll_run',
+				payroll: {
+					payrollId: Number(payroll.id),
+					manpowerId: Number(manpowerId),
+					assignmentId: assignmentId ? Number(assignmentId) : null,
+					projectId: projectId ? Number(projectId) : null,
+					namaManpower,
+					periodeMulai: payroll.periode_mulai || null,
+					periodeSelesai: payroll.periode_selesai || null,
+					slipNo: payroll.slip_no || null,
+					lokasi: project?.lokasi || '',
+					bankNama: manpower?.bank_nama || '',
+					bankRekening: manpower?.bank_rekening || '',
+					bankAtasNama: manpower?.bank_atas_nama || namaManpower,
+					totalDibayar: Number(payroll.total_dibayar || 0),
+					upahPokok: Number(payroll.upah_pokok || 0),
+					lembur: Number(payroll.lembur || 0),
+					bonus: Number(payroll.bonus || 0),
+					kasbonPotongan: Number(payroll.kasbon_potongan || 0),
+					potonganLain: Number(payroll.potongan_lain || 0)
+				}
 			})
-		);
-		const pengajuanId = pa?.id;
-		if (!pengajuanId) return { success: false, error: 'Gagal membuat pengajuan kas' };
-
-		await directus.request(
-			createItem('items_pengajuan_anggaran' as any, {
-				pengajuan_anggaran_id: pengajuanId,
-				deskripsi: `Upah manpower — ${namaManpower} (${periode})`,
-				kategori_item: 'jasa',
-				quantity: 1,
-				harga: Number(payroll.total_dibayar || 0),
-				// Fase 0: COA upah (Biaya Gaji), bukan '5200' generik. Sejalan coa_debit kategori 'gaji_manpower'.
-				account_code: '6131-001'
-			})
-		);
-
-		const grossBasis =
-			Number(payroll.upah_pokok || 0) + Number(payroll.lembur || 0) + Number(payroll.bonus || 0);
-		await createPengajuanManpowerRows(pengajuanId, [
-			{
-				assignment_id: assignmentId,
-				manpower_id: manpowerId,
-				project_id: projectId,
-				periode_dari: payroll.periode_mulai,
-				periode_sampai: payroll.periode_selesai,
-				jumlah: Number(payroll.total_dibayar || 0),
-				payroll_id: payroll.id,
-				basis_gross: grossBasis,
-				potongan_kasbon: Number(payroll.kasbon_potongan || 0),
-				potongan_lain: Number(payroll.potongan_lain || 0)
-			}
-		]);
-
-		return { success: true, pengajuanId };
+		});
+		const data = await res.json().catch(() => null);
+		if (!res.ok || !data?.ok || !data?.pengajuanId) {
+			return { success: false, error: data?.message || 'Gagal membuat pengajuan kas' };
+		}
+		return { success: true, pengajuanId: data.pengajuanId };
 	} catch (error: any) {
 		console.error('createPengajuanForPayrollRun:', error);
 		return { success: false, error: error?.message || 'Gagal membuat pengajuan kas' };

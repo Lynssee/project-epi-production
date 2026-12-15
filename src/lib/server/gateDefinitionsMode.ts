@@ -19,61 +19,91 @@ import { resolveEffectiveGateMode, type GateMode, type GateDefRow, type GateOver
 export type { GateMode };
 
 const CACHE_TTL_MS = 300_000;
-const cache = new Map<string, { at: number; mode: GateMode }>();
+export interface GateModeResolution {
+	mode: GateMode;
+	found: boolean;
+}
+const cache = new Map<string, { at: number; res: GateModeResolution }>();
+const inflight = new Map<string, Promise<GateModeResolution>>();
+
+/**
+ * Sama dengan resolveGateMode(), tetapi turut mengembalikan `found: boolean`
+ * agar pemanggil dengan fallback domain lama (mis. laporan_compliance_rule) bisa
+ * membedakan gate yang benar-benar ada di SSOT gate_definitions vs belum terdaftar/error.
+ */
+export async function resolveGateModeWithSource(gateKey: string, documentType = 'pr'): Promise<GateModeResolution> {
+	const cacheKey = `${gateKey}|${documentType}`;
+	const cached = cache.get(cacheKey);
+	if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.res;
+
+	const pendingExisting = inflight.get(cacheKey);
+	if (pendingExisting) return pendingExisting;
+
+	const pending = (async (): Promise<GateModeResolution> => {
+		try {
+			const defRes: any = await directusServerJson(
+				`/items/gate_definitions?${new URLSearchParams({
+					'filter[gate_key][_eq]': gateKey,
+					fields: 'gate_key,default_mode,enforce_from,is_active',
+					limit: '1'
+				}).toString()}`
+			);
+			const def: GateDefRow | undefined = defRes?.data?.[0];
+			if (!def) {
+				const res: GateModeResolution = { mode: 'soft', found: false };
+				cache.set(cacheKey, { at: Date.now(), res });
+				return res;
+			}
+			if ((def.is_active as unknown) === false || (def.is_active as unknown) === 0) {
+				const res: GateModeResolution = { mode: 'shadow', found: true };
+				cache.set(cacheKey, { at: Date.now(), res });
+				return res;
+			}
+
+			const jenisCandidates = [...new Set([documentType, documentType.toUpperCase(), '*'])].join(',');
+			const ovRes: any = await directusServerJson(
+				`/items/gate_enforcement?${new URLSearchParams({
+					'filter[gate_key][_eq]': gateKey,
+					'filter[jenis_pengajuan][_in]': jenisCandidates,
+					'filter[is_active][_neq]': 'false',
+					fields: 'jenis_pengajuan,gate_key,mode,document_type,enforce_from,is_active',
+					limit: '-1'
+				}).toString()}`
+			);
+			const overrides: GateOverrideRow[] = ovRes?.data || [];
+			const mode = resolveEffectiveGateMode(def, overrides, documentType);
+			const res: GateModeResolution = { mode, found: true };
+			cache.set(cacheKey, { at: Date.now(), res });
+			return res;
+		} catch (err) {
+			// Jangan cache error jaringan agar tidak menempel 5 menit; fail-safe 'shadow' selaras erp-epi.
+			console.error(`[gateDefinitionsMode] gagal resolusi mode gate ${gateKey}, pakai fallback aman 'shadow':`, err);
+			return { mode: 'shadow', found: false };
+		}
+	})().finally(() => {
+		if (inflight.get(cacheKey) === pending) inflight.delete(cacheKey);
+	});
+
+	inflight.set(cacheKey, pending);
+	return pending;
+}
 
 /**
  * Mode efektif satu gate_key untuk documentType tertentu, dibaca dari
- * gate_definitions (default_mode) + gate_enforcement (override, spesifik menang
+ * gate_definitions (default_mode) + gate_enforcement (override, jenis & doc spesifik menang
  * atas '*'), diklem ke 'shadow' bila enforce_from efektif masih di masa depan
- * (Aturan #3). Gate yang dinonaktifkan admin (is_active=false) = 'shadow'. Fallback 'soft'
- * bila gate_definitions tidak ditemukan/gagal dibaca (fail-safe: jangan pernah default
- * ke 'hard' tanpa definisi eksplisit).
+ * (Aturan #3). Gate yang dinonaktifkan admin (is_active=false) = 'shadow'.
+ * - Gate belum terdaftar di gate_definitions -> 'soft' (kompatibilitas pemanggil eksisting).
+ * - Gagal baca Directus (error jaringan/5xx) -> fallback aman 'shadow' dan TIDAK di-cache
+ *   supaya pulih otomatis begitu Directus kembali sehat.
  */
 export async function resolveGateMode(gateKey: string, documentType = 'pr'): Promise<GateMode> {
-	const cacheKey = `${gateKey}|${documentType}`;
-	const cached = cache.get(cacheKey);
-	if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.mode;
-
-	let mode: GateMode = 'soft';
-	try {
-		const defRes: any = await directusServerJson(
-			`/items/gate_definitions?${new URLSearchParams({
-				'filter[gate_key][_eq]': gateKey,
-				fields: 'gate_key,default_mode,enforce_from,is_active',
-				limit: '1'
-			}).toString()}`
-		);
-		const def: GateDefRow | undefined = defRes?.data?.[0];
-		if (!def) {
-			// Gate belum/tidak terdaftar -> fallback aman 'soft', bukan error keras.
-			cache.set(cacheKey, { at: Date.now(), mode });
-			return mode;
-		}
-		if ((def.is_active as unknown) === false || (def.is_active as unknown) === 0) {
-			mode = 'shadow';
-			cache.set(cacheKey, { at: Date.now(), mode });
-			return mode;
-		}
-
-		const ovRes: any = await directusServerJson(
-			`/items/gate_enforcement?${new URLSearchParams({
-				'filter[gate_key][_eq]': gateKey,
-				'filter[jenis_pengajuan][_in]': `${documentType},*`,
-				'filter[is_active][_neq]': 'false',
-				fields: 'jenis_pengajuan,gate_key,mode,document_type,enforce_from,is_active',
-				limit: '-1'
-			}).toString()}`
-		);
-		const overrides: GateOverrideRow[] = ovRes?.data || [];
-		mode = resolveEffectiveGateMode(def, overrides, documentType);
-	} catch (err) {
-		console.error(`[gateDefinitionsMode] gagal resolusi mode gate ${gateKey}, pakai default 'soft':`, err);
-	}
-	cache.set(cacheKey, { at: Date.now(), mode });
+	const { mode } = await resolveGateModeWithSource(gateKey, documentType);
 	return mode;
 }
 
 /** Untuk test / setelah admin ubah mode lewat /settings/gates. */
 export function clearGateModeCache(): void {
 	cache.clear();
+	inflight.clear();
 }

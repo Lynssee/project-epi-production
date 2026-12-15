@@ -30,11 +30,12 @@ export async function POST(event: RequestEvent) {
 			items,
 			overrideAllowed,
 			firebaseUid: fbUser.localId,
-			alasanKeyakinan: sanitizeAlasanInput(body?.alasan_keyakinan)
+			alasanKeyakinan: sanitizeAlasanInput(body?.alasan_keyakinan),
+			submitBatchKey: body?.submit_batch_key || null
 		});
 		return json({ success: true, data: result });
 	} catch (e: any) {
-		throw error(400, e?.message || 'Gagal mengajukan packing list');
+		throw error(e?.status === 409 ? 409 : 400, e?.message || 'Gagal mengajukan packing list');
 	}
 }
 

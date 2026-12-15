@@ -38,6 +38,7 @@ export type FieldGateKey =
 	| 'G_SJ_KIRIM'
 	| 'G_BUKTI_BBM'
 	| 'G_BUKTI_STRUK'
+	| 'G_EXPENSE_BUDGET_PLAFON'
 	| 'G_P2H_UNIT_LAPANGAN'
 	| 'G_ADVANCE_NO_DOUBLE'
 	| 'G_PRJ_BACKCHARGE_EVIDENCE'
@@ -48,65 +49,54 @@ export type FieldGateKey =
 	| 'G_SJ_MUAT_DISCAN'
 	| 'G_ESS_VISIT_PLAN_REQUIRED'
 	| 'G_ESS_VISIT_PLAN_VS_ACTUAL'
-	| 'G_ESS_CLOCKOUT_COMPLETE';
+	| 'G_ESS_CLOCKOUT_COMPLETE'
+	| (string & {});
 
-const FIELD_GATE_KEYS: FieldGateKey[] = [
-	'G_RMR_VISIT',
-	'G_BBM_VISIT',
-	'G_SJ_KIRIM',
-	'G_BUKTI_BBM',
-	'G_BUKTI_STRUK',
-	'G_P2H_UNIT_LAPANGAN',
-	'G_ADVANCE_NO_DOUBLE',
-	'G_PRJ_BACKCHARGE_EVIDENCE',
-	'G_PRJ_NONBUDGET_OVERRUN',
-	'G_INV_NON_ELTAMA_RETURN_BLOCK',
-	'G_PRJ_NON_ELTAMA_ASSET_CLOSEOUT',
-	'G_RTN_DOBEL',
-	'G_SJ_MUAT_DISCAN',
-	'G_ESS_VISIT_PLAN_REQUIRED',
-	'G_ESS_VISIT_PLAN_VS_ACTUAL',
-	'G_ESS_CLOCKOUT_COMPLETE'
-];
+interface DefinisiCacheData {
+	activeByKey: Map<string, { mode: GateMode; enforce_from: string | null }>;
+	inactiveKeys: Set<string>;
+}
 
 let cache: { at: number; byGateKey: Map<string, GateEnforcementRow> } | null = null;
 let allInflight: Promise<Map<string, GateEnforcementRow>> | null = null;
 
-// Revisi 4 (Aturan #11): gate BARU berikut juga mengikuti MODE UTAMA di /settings/gates (gate_definitions.default_mode)
-// bila belum ada baris override gate_enforcement '*'. Gate lama SENGAJA tidak ikut (nol perubahan perilaku — Aturan #3).
-const FALLBACK_DEFINISI = new Set<string>([
-	'G_RTN_DOBEL',
-	'G_SJ_MUAT_DISCAN',
-	'G_ESS_VISIT_PLAN_REQUIRED',
-	'G_ESS_VISIT_PLAN_VS_ACTUAL',
-	'G_ESS_CLOCKOUT_COMPLETE'
-]);
-let defCache: { at: number; byGateKey: Map<string, { mode: GateMode; enforce_from: string | null }> } | null = null;
-let defInflight: Promise<Map<string, { mode: GateMode; enforce_from: string | null }>> | null = null;
+let defCache: { at: number; data: DefinisiCacheData } | null = null;
+let defInflight: Promise<DefinisiCacheData> | null = null;
 
-async function loadDefinisi(): Promise<Map<string, { mode: GateMode; enforce_from: string | null }>> {
-	if (defCache && Date.now() - defCache.at < CACHE_TTL_MS) return defCache.byGateKey;
+function normalizeFieldMode(raw: unknown): GateMode {
+	return raw === 'hard' || raw === 'soft' ? raw : 'shadow';
+}
+
+async function loadDefinisi(): Promise<DefinisiCacheData> {
+	if (defCache && Date.now() - defCache.at < CACHE_TTL_MS) return defCache.data;
 	if (defInflight) return defInflight;
 
-	const pending = (async () => {
-		const byGateKey = new Map<string, { mode: GateMode; enforce_from: string | null }>();
+	const pending = (async (): Promise<DefinisiCacheData> => {
+		const activeByKey = new Map<string, { mode: GateMode; enforce_from: string | null }>();
+		const inactiveKeys = new Set<string>();
 		try {
-			const res = await directusServerJson<{ data: Array<{ gate_key: string; default_mode: string; enforce_from: string | null; is_active: boolean | null }> }>(
-				`/items/gate_definitions?filter[gate_key][_in]=${[...FALLBACK_DEFINISI].join(',')}&fields=gate_key,default_mode,enforce_from,is_active&limit=-1`
-			);
+			const res = await directusServerJson<{
+				data: Array<{ gate_key: string; default_mode: string; enforce_from: string | null; is_active: boolean | null }>;
+			}>('/items/gate_definitions?fields=gate_key,default_mode,enforce_from,is_active&limit=-1');
 			for (const r of res?.data || []) {
-				if (r.is_active === false) continue;
-				// 'warn' tidak dikenal di sisi lapangan: tidak pernah memblokir → diperlakukan shadow.
-				const mode: GateMode = r.default_mode === 'hard' || r.default_mode === 'soft' ? r.default_mode : 'shadow';
-				byGateKey.set(r.gate_key, { mode, enforce_from: r.enforce_from ? String(r.enforce_from).slice(0, 10) : null });
+				if (!r?.gate_key) continue;
+				if (r.is_active === false || (r.is_active as unknown) === 0) {
+					inactiveKeys.add(r.gate_key);
+					continue;
+				}
+				activeByKey.set(r.gate_key, {
+					mode: normalizeFieldMode(r.default_mode),
+					enforce_from: r.enforce_from ? String(r.enforce_from).slice(0, 10) : null
+				});
 			}
 		} catch (e) {
 			// Gagal baca ≠ tak terdaftar: dicatat jelas; mode aman = shadow, dan TIDAK di-cache agar pulih begitu Directus kembali.
-			console.error('[gateEnforcement] gate_definitions tak terbaca — gate Revisi 4 dianggap shadow:', e instanceof Error ? e.message : e);
-			return byGateKey;
+			console.error('[gateEnforcement] gate_definitions tak terbaca — fallback aman shadow:', e instanceof Error ? e.message : e);
+			return { activeByKey, inactiveKeys };
 		}
-		defCache = { at: Date.now(), byGateKey };
-		return byGateKey;
+		const data = { activeByKey, inactiveKeys };
+		defCache = { at: Date.now(), data };
+		return data;
 	})().finally(() => {
 		if (defInflight === pending) defInflight = null;
 	});
@@ -120,17 +110,22 @@ async function loadAll(): Promise<Map<string, GateEnforcementRow>> {
 	if (allInflight) return allInflight;
 
 	const pending = (async () => {
-		const keysParam = FIELD_GATE_KEYS.join(',');
-		const res = await directusServerJson<{ data: Array<{ gate_key: string; mode: GateMode; enforce_from: string | null }> }>(
-			`/items/gate_enforcement?filter[gate_key][_in]=${keysParam}&filter[jenis_pengajuan][_eq]=*&fields=gate_key,mode,enforce_from&limit=-1`
-		).catch(() => null);
-
 		const byGateKey = new Map<string, GateEnforcementRow>();
-		for (const row of res?.data || []) {
-			byGateKey.set(row.gate_key, { mode: row.mode, enforce_from: row.enforce_from || null });
-		}
+		try {
+			// Tahap 1 SSOT: hapus whitelist hardcoded FIELD_GATE_KEYS dan filter is_active != false
+			// agar seluruh gate lapangan (termasuk G_EXPENSE_BUDGET_PLAFON & gate baru) terbaca dinamis.
+			const res = await directusServerJson<{
+				data: Array<{ gate_key: string; mode: string; enforce_from: string | null; is_active?: boolean | null }>;
+			}>('/items/gate_enforcement?filter[jenis_pengajuan][_eq]=*&filter[is_active][_neq]=false&fields=gate_key,mode,enforce_from,is_active&limit=-1');
 
-		cache = { at: Date.now(), byGateKey };
+			for (const row of res?.data || []) {
+				if (!row?.gate_key || row.is_active === false || (row.is_active as unknown) === 0) continue;
+				byGateKey.set(row.gate_key, { mode: normalizeFieldMode(row.mode), enforce_from: row.enforce_from || null });
+			}
+			cache = { at: Date.now(), byGateKey };
+		} catch (e) {
+			console.error('[gateEnforcement] gate_enforcement (*) tak terbaca — tidak di-cache:', e instanceof Error ? e.message : e);
+		}
 		return byGateKey;
 	})().finally(() => {
 		if (allInflight === pending) allInflight = null;
@@ -141,28 +136,29 @@ async function loadAll(): Promise<Map<string, GateEnforcementRow>> {
 }
 
 /**
- * Mode penegakan gate lapangan lintas-jenis (baris jenis_pengajuan='*' saja —
- * lihat catatan di atas). Default 'shadow' bila belum ada baris terdaftar —
- * paling aman, tidak pernah memblokir gate yang belum dikonfigurasi (Aturan #3).
- *
- * Paket 06 §2.5 — masa tenggang enforce_from: sebelum tanggal itu, 'hard' dipaksa
- * jadi 'soft' (tidak pernah memblokir user sebelum tanggal yang diumumkan admin).
+ * Mode penegakan gate lapangan lintas-jenis (SSOT Tahap 1):
+ * 1) `gate_definitions.is_active = false` → selalu 'shadow' (anti-zombie).
+ * 2) Override `gate_enforcement` aktif (`jenis_pengajuan='*'`) menang atas `default_mode`
+ *    (Paket 06 §2.5: sebelum `enforce_from`, 'hard' diturunkan ke 'soft').
+ * 3) Fallback ke `gate_definitions.default_mode` (sebelum `enforce_from` → 'shadow').
+ * 4) Belum terdaftar / error baca → 'shadow' (fail-safe, Aturan #3).
  */
 export async function getFieldGateMode(gateKey: FieldGateKey): Promise<GateMode> {
-	const byGateKey = await loadAll();
+	const [byGateKey, defs] = await Promise.all([loadAll(), loadDefinisi()]);
+	if (defs.inactiveKeys.has(gateKey)) return 'shadow';
+
 	const row = byGateKey.get(gateKey);
-	if (!row) {
-		if (!FALLBACK_DEFINISI.has(gateKey)) return 'shadow';
-		const def = (await loadDefinisi()).get(gateKey);
-		if (!def) return 'shadow';
-		// Sebelum enforce_from: tidak menggigit sama sekali (shadow), sesuai Aturan #3.
-		if (def.mode !== 'shadow' && def.enforce_from && todayJakarta() < def.enforce_from) return 'shadow';
-		return def.mode;
+	if (row) {
+		if (row.mode === 'hard' && row.enforce_from && todayJakarta() < row.enforce_from.slice(0, 10)) {
+			return 'soft';
+		}
+		return row.mode;
 	}
-	if (row.mode === 'hard' && row.enforce_from && todayJakarta() < row.enforce_from.slice(0, 10)) {
-		return 'soft';
-	}
-	return row.mode;
+
+	const def = defs.activeByKey.get(gateKey);
+	if (!def) return 'shadow';
+	if (def.mode !== 'shadow' && def.enforce_from && todayJakarta() < def.enforce_from) return 'shadow';
+	return def.mode;
 }
 
 /** Buang cache — dipakai setelah admin menaikkan/menurunkan mode lewat Directus/UI. */

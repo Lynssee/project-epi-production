@@ -275,6 +275,19 @@ async function handle(event: RequestEvent): Promise<Response> {
 			);
 		}
 
+		// Tahap 2 Chokepoint PA — pembuatan pengajuan_anggaran dari browser dilarang langsung ke Directus;
+		// wajib melalui POST /api/pengajuan-anggaran/submit agar gate WAJIB & idempotency ditegakkan di server.
+		if (method === 'POST' && (path === 'items/pengajuan_anggaran' || path === 'items/pengajuan_anggaran/')) {
+			console.warn(`[Proxy Directus] POST ${path} ditolak (PA_SERVER_ONLY) oleh ${user?.email || '?'}`);
+			return new Response(
+				JSON.stringify({
+					error: 'PENGAJUAN_ANGGARAN_SERVER_ONLY',
+					message: 'Pembuatan pengajuan anggaran wajib melalui endpoint server /api/pengajuan-anggaran/submit agar pemeriksaan gate & anti-duplikat ditegakkan.'
+				}),
+				{ status: 422, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+			);
+		}
+
 		// /graphql & /utils/export|import melewati semua guard koleksi (token admin ke koleksi mana pun) dan tak dipakai klien mana pun → tolak mutlak.
 		if (isProxyPathHardDenied(path)) {
 			console.warn(`[Proxy Directus] ${method} ${path} ditolak (jalur samping) oleh ${user?.email || '?'}`);

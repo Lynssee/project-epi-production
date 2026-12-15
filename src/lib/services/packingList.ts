@@ -159,7 +159,8 @@ export async function createPackingListItems(
 	items: PackingListItem[],
 	pic: string,
 	projectName?: string,
-	alasanKeyakinan?: { kategori: string; catatan: string } | null
+	alasanKeyakinan?: { kategori: string; catatan: string } | null,
+	submitBatchKey?: string | null
 ) {
 	try {
 		await postCreatePackingItems(projectId, pic, projectName, items.map((it) => ({
@@ -173,7 +174,7 @@ export async function createPackingListItems(
 			identitas_barang_id: it.identitas_barang_id ?? null,
 			usul_baru: !it.identitas_barang_id && !!(it as any).usul_baru,
 			usul_catatan: (it as any).usul_catatan ?? null
-		})), alasanKeyakinan ?? null);
+		})), alasanKeyakinan ?? null, submitBatchKey ?? null);
 		return true;
 	} catch (error) {
 		handleDirectusError(error);
@@ -190,7 +191,8 @@ export async function submitPackingFromTemplate(
 	projectId: number,
 	items: Array<{ item: TemplateItem; qty: number }>,
 	pic: string,
-	projectName?: string
+	projectName?: string,
+	submitBatchKey?: string | null
 ): Promise<boolean> {
 	try {
 		await postCreatePackingItems(projectId, pic, projectName, items.map(({ item, qty }) => ({
@@ -202,7 +204,7 @@ export async function submitPackingFromTemplate(
 			description: item.description || item.material_name,
 			template_item_id: item.id ?? null,
 			identitas_barang_id: item.identitas_barang_id ?? null
-		})));
+		})), null, submitBatchKey ?? null);
 		return true;
 	} catch (error) {
 		handleDirectusError(error);
@@ -234,13 +236,21 @@ async function postCreatePackingItems(
 		usul_baru?: boolean | null;
 		usul_catatan?: string | null;
 	}[],
-	alasanKeyakinan?: { kategori: string; catatan: string } | null
+	alasanKeyakinan?: { kategori: string; catatan: string } | null,
+	submitBatchKey?: string | null
 ) {
 	const token = await getIdToken();
 	const res = await fetch('/api/packing-list/create-items', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-		body: JSON.stringify({ projectId, pic, projectName, items, alasan_keyakinan: alasanKeyakinan ?? null })
+		body: JSON.stringify({
+			projectId,
+			pic,
+			projectName,
+			items,
+			alasan_keyakinan: alasanKeyakinan ?? null,
+			submit_batch_key: submitBatchKey || null
+		})
 	});
 	const text = await res.text();
 	let parsed: any = null;
@@ -540,11 +550,7 @@ export async function getProjectCharterRequirements(projectId: number) {
  */
 export async function submitPackingRequest(
 	items: { id: number; qty: number; unit_price?: number }[],
-	// context tidak lagi dipakai di sini -- judul/nominal approval_requests sudah
-	// dihitung server-side (packingListSubmit.ts, dari harga project_budgets asli,
-	// bukan dari unit_price sisi klien). Parameter dipertahankan agar caller lama
-	// tidak perlu diubah.
-	_context?: { projectName?: string; requesterName?: string; alasanKeyakinan?: { kategori: string; catatan: string } | null }
+	_context?: { projectName?: string; requesterName?: string; alasanKeyakinan?: { kategori: string; catatan: string } | null; submitBatchKey?: string | null }
 ) {
 	try {
 		const token = await getIdToken();
@@ -554,7 +560,11 @@ export async function submitPackingRequest(
 				'Content-Type': 'application/json',
 				Authorization: `Bearer ${token}`
 			},
-			body: JSON.stringify({ items: items.map(({ id, qty }) => ({ id, qty })), alasan_keyakinan: _context?.alasanKeyakinan ?? null })
+			body: JSON.stringify({
+				items: items.map(({ id, qty }) => ({ id, qty })),
+				alasan_keyakinan: _context?.alasanKeyakinan ?? null,
+				submit_batch_key: _context?.submitBatchKey || null
+			})
 		});
 		const text = await res.text();
 		let parsed: any = null;

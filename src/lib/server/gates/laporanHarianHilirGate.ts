@@ -9,9 +9,31 @@
 // (beda repo/deploy), pola sama laporanWriteGate.ts.
 
 import { directusServerJson } from '../directus';
+import { resolveGateModeWithSource } from '../gateDefinitionsMode';
 
 const VALID_MODES = ['shadow', 'warn', 'block'] as const;
 type GateMode = (typeof VALID_MODES)[number];
+
+function mapSsotToLaporanMode(ssotMode: string): GateMode {
+	if (ssotMode === 'hard') return 'block';
+	if (ssotMode === 'soft' || ssotMode === 'warn') return 'warn';
+	return 'shadow';
+}
+
+/**
+ * Tahap 3 SSOT: mode G_LAPOR_MUTU & G_LAPOR_REVISI mengikuti gate_definitions +
+ * gate_enforcement (/settings/gates). laporan_compliance_rule hanya menyimpan ambang
+ * domain (mutu_ambang) dan fallback bila gate belum terdaftar / Directus registry gagal.
+ */
+async function resolveLaporanMode(gateKey: string, legacyMode: GateMode, legacyEnforceFrom: string | null): Promise<GateMode> {
+	try {
+		const ssot = await resolveGateModeWithSource(gateKey, 'laporan_harian');
+		if (ssot.found) return mapSsotToLaporanMode(ssot.mode);
+	} catch (e: any) {
+		console.warn(`[laporanHarianHilirGate] gagal baca SSOT ${gateKey}, fallback laporan_compliance_rule:`, e?.message || e);
+	}
+	return inFuture(legacyEnforceFrom) ? 'shadow' : legacyMode;
+}
 
 function isValidMode(m: any): m is GateMode {
 	return VALID_MODES.includes(m);
@@ -57,7 +79,7 @@ export async function evaluateLaporanMutuGate(karyawanId: number | string | null
 	if (!karyawanId) return { ...base, reason: 'Tidak ada karyawanId — dilewati.' };
 	try {
 		const rule = await readRule();
-		const mode = inFuture(rule.enforce_from) ? 'shadow' : rule.gate_mutu_mode;
+		const mode = await resolveLaporanMode('G_LAPOR_MUTU', rule.gate_mutu_mode, rule.enforce_from);
 		const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 		const filter = encodeURIComponent(JSON.stringify({
 			_and: [
@@ -88,7 +110,7 @@ export async function evaluateLaporanRevisiGate(karyawanId: number | string | nu
 	if (!karyawanId) return { ...base, reason: 'Tidak ada karyawanId — dilewati.' };
 	try {
 		const rule = await readRule();
-		const mode = inFuture(rule.enforce_from) ? 'shadow' : rule.gate_revisi_mode;
+		const mode = await resolveLaporanMode('G_LAPOR_REVISI', rule.gate_revisi_mode, rule.enforce_from);
 		const today = new Date().toISOString().slice(0, 10);
 		const filter = encodeURIComponent(JSON.stringify({
 			_and: [

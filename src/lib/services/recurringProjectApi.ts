@@ -1,5 +1,6 @@
 import directus, { handleDirectusError } from './directus';
-import { readItems, createItem } from '@directus/sdk';
+import { readItems } from '@directus/sdk';
+import { getIdToken } from './secureDirectus';
 
 export interface ProjectRecurringItem {
 	id: number;
@@ -111,8 +112,21 @@ export async function createDraftFromRecurring(item: ProjectRecurringItem, penga
 			lampiran_exception_note: item.attachment_file ? `File lampiran ID: ${item.attachment_file}` : null
 		};
 
-		const res: any = await directus.request(createItem('pengajuan_anggaran', payload));
-		return res?.id || null;
+		const token = await getIdToken();
+		const res = await fetch('/api/pengajuan-anggaran/submit', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+			body: JSON.stringify({
+				mode: 'draft_recurring',
+				idempotency_key: `recurring-${item.id || item.project_id || 'x'}-${periodKey}`,
+				payload
+			})
+		});
+		const data = await res.json().catch(() => null);
+		if (!res.ok || !data?.ok) {
+			throw new Error(data?.message || 'Gagal membuat draf pengajuan biaya rutin.');
+		}
+		return data?.id || null;
 	} catch (error) {
 		handleDirectusError(error);
 		throw error;

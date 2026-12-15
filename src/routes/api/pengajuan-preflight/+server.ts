@@ -28,13 +28,19 @@ export async function POST(event: RequestEvent) {
 
 	const body = await event.request.json().catch(() => ({}));
 	const authHeader = event.request.headers.get('authorization') || '';
+	// Tahap 1 Early-Skip: preflight form (tanpa pengajuan_id) cukup evaluasi gate non-shadow ('blocking_only')
+	// supaya jauh lebih cepat dan tidak mentok timeout 10 detik; evaluasi pasca-simpan (dengan pengajuan_id) tetap 'full'.
+	const payloadToValidate = {
+		...body,
+		eval_scope: body.eval_scope || (body.pengajuan_id ? 'full' : 'blocking_only')
+	};
 
 	try {
 		const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/pengajuan/validate`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json', Authorization: authHeader },
-			body: JSON.stringify(body),
-			signal: AbortSignal.timeout(10000)
+			body: JSON.stringify(payloadToValidate),
+			signal: AbortSignal.timeout(15000)
 		});
 		if (!res.ok) {
 			return json({ available: false, reason: `Pemeriksa gate admin membalas ${res.status} — pengajuan tetap bisa dikirim.` });

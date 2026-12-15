@@ -213,428 +213,70 @@ export { COA_MAP, resolveCoaForFieldItem };
 
 export interface CreatePengajuanAnggaranOptions {
 	preflightResultCached?: any;
+	idempotencyKey?: string;
 	onProgress?: (stage: 'preflight' | 'number' | 'header' | 'items' | 'evaluating_gate' | 'approval') => void;
 	/** Peringatan NON-fatal setelah PA tersimpan (mis. snapshot gate gagal tersimpan). Pengajuan tetap sah. */
 	onWarning?: (message: string) => void;
+	/** Callback untuk memperbarui panel preflight form langsung dari respons 422 server tanpa re-fetch. */
+	onPreflightUpdate?: (preflight: any) => void;
 }
 
+function generateIdempotencyKey(): string {
+	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+		return crypto.randomUUID();
+	}
+	return `pa-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Tahap 2 Chokepoint: submit Pengajuan Anggaran sepenuhnya lewat endpoint server otoritatif
+ * `POST /api/pengajuan-anggaran/submit` dengan `idempotency_key` (cek gate WAJIB, buat header +
+ * snapshot gate + items + approval_requests dalam 1 alur server — tanpa fail-open browser).
+ */
 export async function createPengajuanAnggaran(
 	formData: any,
 	items: any[],
 	options: CreatePengajuanAnggaranOptions = {}
 ) {
 	try {
-		// PA-09: apakah pemeriksa gate (preflight) benar-benar menjawab. Dipakai pagar fail-open bertingkat di bawah.
-		let preflightAvailable = false;
-		let preflightResult: any = options.preflightResultCached || null;
-		// Fase 4a (AI Analysis Engine v2.0): kunci keras gate G1 (department valid) lewat
-		// proxy pra-terbang yang sudah ada (Fase 3, /api/pengajuan-preflight — TIDAK diubah).
-		// Fail-OPEN bila proxy belum tersedia (ERP_EPI1_BASE_URL kosong) — itu keterbatasan
-		// infrastruktur, bukan alasan menahan pengajuan. Hanya block bila gate BENAR-BENAR
-		// dievaluasi dan G1 gagal.
-		try {
-			preflightResult = options.preflightResultCached;
-			if (!preflightResult) {
-				options.onProgress?.('preflight');
-				const token = await getIdToken();
-				const preflightRes = await fetch('/api/pengajuan-preflight', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-					body: JSON.stringify({
-						department_id: formData.department_id || null,
-						project_id: formData.project_id || null,
-						kategori: formData.kategori || 'operasional',
-						// Fase 3 (Pengajuan Anggaran v3, 22 Agu 2026): kategori_belanja dikirim dari
-						// CategoryPicker bila form sudah pakai kategori baru — dipakai server untuk
-						// resolusi requires_attachment/spj_batas_hari per budget_category_config.
-						kategori_belanja: formData.kategori_belanja || null,
-						// Fase 4: field dinamis (so_id/kontrak_id/dst) dibutuhkan G_KOMISI/G_KONTRAK/
-						// G_BAST untuk mengevaluasi kategori Gelombang 2 SEBELUM record dibuat.
-						dynamic_fields: formData.dynamic_fields || null,
-						// G_PO (dibuka kembali 22 Agu 2026): interlockingRulesEngine.js baca ctx.pr_id
-						// di level atas, bukan dari dalam dynamic_fields.
-						pr_id: formData.dynamic_fields?.pr_id || null,
-						items: (items || []).map((it: any) => ({ kategori_item: it.kategori_item, total: it.total ?? (Number(it.quantity) || 0) * (Number(it.harga) || 0) })),
-						tanggal_dibutuhkan: formData.tanggal_dibutuhkan || null,
-						// Fase 0.1 (Lampiran Otomatis v2, 27 Agu 2026): jumlah nyata dari multi-file
-						// (lampiran_file_ids). lampiran_file_id tunggal dipertahankan utk kompat.
-						lampiran_count: (formData.lampiran_file_ids?.length || 0) + (formData.lampiran_file_id ? 1 : 0),
-						lampiran_exception_reason: formData.lampiran_exception_reason || null,
-						lampiran_exception_note: formData.lampiran_exception_note || null,
-						is_emergency_cutoff: Boolean(formData.is_emergency_cutoff),
-						emergency_cutoff_reason: formData.emergency_cutoff_reason || null
-					})
-				});
-				preflightResult = await preflightRes.json().catch(() => ({ available: false }));
-			}
-			preflightAvailable = !!preflightResult?.available;
-			if (preflightResult?.available) {
-				const g1 = (preflightResult.gates || []).find((g: any) => g.gate_key === 'G1');
-				if (g1 && g1.status === 'failed') {
-					throw new Error(`Pengajuan tidak bisa dikirim: ${g1.message}`);
-				}
-
-				const auth = get(authStore);
-				const canOverrideProjectData = hasPermission(auth.roleId, 'override_project_data_gate', undefined, auth.roleIds);
-
-				// G9/G10/G11 — kelengkapan data proyek (timeline, laporan harian, manpower).
-				// Block keras kecuali actor punya feature 'override_project_data_gate'
-				// (khusus role setara General Manager / 'manager' — lihat DEFAULT_ROLE_PERMISSIONS).
-				const failedProjectDataGates = (preflightResult.gates || []).filter(
-					(g: any) => ['G9', 'G10', 'G11'].includes(g.gate_key) && g.status === 'failed'
-				);
-				if (failedProjectDataGates.length > 0) {
-					if (!canOverrideProjectData) {
-						throw new Error(
-							`Pengajuan tidak bisa dikirim: ${failedProjectDataGates.map((g: any) => g.message).join('; ')}. Hanya General Manager yang bisa membuka block ini.`
-						);
-					}
-					// Override tercatat ke Activity Log (koleksi bersama dgn admin) — non-fatal.
-					try {
-						await directus.request(createItem('activity_log', {
-							module: 'project',
-							collection: 'pengajuan_anggaran',
-							action: 'update',
-							description: `Override Gerbang Kelengkapan Data Proyek (dari lapangan) untuk project_id=${formData.project_id}: ${failedProjectDataGates.map((g: any) => g.message).join('; ')}`,
-							actor_id: auth.user?.uid || 'system',
-							actor_name: auth.user?.displayName || auth.user?.email || auth.karyawanName || 'system',
-							actor_role: auth.roleId || '',
-							changes: { after: { project_id: formData.project_id, failed_gates: failedProjectDataGates.map((g: any) => g.gate_key) } },
-							created_at: new Date().toISOString()
-						}));
-					} catch (logErr) {
-						console.warn('[finance] gagal mencatat override ke activity_log (diabaikan):', logErr);
-					}
-				}
-
-				// G18/G19 (Role Access Management, 25 Agu 2026): block keras TANPA jalur
-				// override — kepemilikan proyek (G18) & dept_scope kategori (G19) ditegakkan
-				// lewat pengajuan_access_matrix di server, bukan sekadar dropdown client.
-				// G_KOMISI/G_KONTRAK/G_BAST (Fase 4, Pengajuan Anggaran v3, 22 Agu 2026): block
-				// keras TANPA jalur override, sama pola dgn G17 di sisi admin. Hanya berlaku
-				// untuk kategori Gelombang 2 yang mendaftarkannya (komisi_internal/external,
-				// subkontraktor_termin) — kategori lain tidak pernah memicu gate ini.
-				const failedNewGates = (preflightResult.gates || []).filter(
-					(g: any) => ['G18', 'G19', 'G_KOMISI', 'G_KONTRAK', 'G_BAST', 'G_BBM_SPLIT'].includes(g.gate_key) && g.status === 'failed'
-				);
-				// Dual Gate PA (soft): laporan bolong / MoM belum ada -> wajib pernyataan tertulis.
-				const needPernyataan = gatesNeedingPernyataan(preflightResult.gates || []);
-				if (needPernyataan.length > 0 && !hasValidPernyataan(formData.dynamic_fields?._gate_pernyataan)) {
-					throw new Error(`Pengajuan tidak bisa dikirim: ${needPernyataan.map((g: any) => g.message).join('; ')} Isi pernyataan tertulis (minimal 20 karakter) di panel "Periksa Sebelum Kirim", atau lengkapi laporannya.`);
-				}
-				const legacyBlockingMessages = [
-					...(canOverrideProjectData ? [] : failedProjectDataGates.map((g: any) => g.message)),
-					...failedNewGates.map((g: any) => g.message)
-				];
-
-				// Fase 1 (Rencana v2 Shift-Left Gate Anggaran, 25 Sep 2026) — "Satu Otak
-				// Penegakan". Mesin baru (bukan daftar gate_key hardcode di atas) supaya
-				// konfigurasi Panel Kalibrasi Gate langsung berlaku di lapangan. Flag
-				// app_settings.pengajuan.submit_decision_engine menentukan mana yang benar2
-				// menentukan blokir — default 'shadow' TIDAK mengubah perilaku (legacy tetap
-				// berlaku), hanya mencatat kalau kedua mesin berbeda hasil (observabilitas
-				// sebelum admin memutuskan pindah ke 'on').
-				try {
-					const engineMode = await loadSubmitDecisionEngineMode();
-					const decision = evaluateSubmitDecision(preflightResult.gates || [], { canOverrideProjectData });
-					const engineBlockingMessages = decision.blockedForActor.map((g) => g.message || g.gate_key);
-					// overridable G4/G8/G20 (alasan pengecualian) sudah tervalidasi terpisah oleh
-					// form (lampiran_exception_reason ≥20 karakter) sebelum sampai sini — di sini
-					// hanya dicatat lewat decision.overridable, tidak menambah blokir baru.
-
-					if (engineMode === 'shadow' || engineMode === 'legacy') {
-						const legacySet = new Set(legacyBlockingMessages);
-						const engineSet = new Set(engineBlockingMessages);
-						const differs =
-							legacySet.size !== engineSet.size ||
-							[...legacySet].some((m) => !engineSet.has(m)) ||
-							[...engineSet].some((m) => !legacySet.has(m));
-						if (differs) {
-							await directus.request(createItem('activity_log', {
-								module: 'project',
-								collection: 'pengajuan_anggaran',
-								action: 'update',
-								description: `[submit_decision_engine=${engineMode}] Mesin baru & lama berbeda hasil untuk project_id=${formData.project_id}. Legacy blokir: ${legacyBlockingMessages.join('; ') || '(tidak ada)'}. Mesin baru blokir: ${engineBlockingMessages.join('; ') || '(tidak ada)'}.`,
-								actor_id: 'system',
-								actor_name: 'system',
-								actor_role: '',
-								changes: { after: { project_id: formData.project_id, legacy: legacyBlockingMessages, engine: engineBlockingMessages } },
-								created_at: new Date().toISOString()
-							})).catch((e) => console.warn('[finance] gagal mencatat would_block_diff (diabaikan):', e));
-						}
-						if (legacyBlockingMessages.length > 0) {
-							throw new Error(`Pengajuan tidak bisa dikirim: ${legacyBlockingMessages.join('; ')}`);
-						}
-					} else {
-						// engineMode === 'on' — mesin baru yang menentukan.
-						if (engineBlockingMessages.length > 0) {
-							throw new Error(`Pengajuan tidak bisa dikirim: ${engineBlockingMessages.join('; ')}`);
-						}
-					}
-				} catch (engineErr: any) {
-					if (String(engineErr?.message || '').startsWith('Pengajuan tidak bisa dikirim')) throw engineErr;
-					// Setelan/engine gagal dimuat — fail-open ke legacy supaya submit tidak
-					// pernah tertahan gara-gara infrastruktur observability.
-					console.warn('[finance] submit_decision_engine gagal dievaluasi (fail-open ke legacy):', engineErr);
-					if (legacyBlockingMessages.length > 0) {
-						throw new Error(`Pengajuan tidak bisa dikirim: ${legacyBlockingMessages.join('; ')}`);
-					}
-				}
-			}
-		} catch (preflightError: any) {
-			// Hanya lempar ulang bila ini benar-benar penolakan G1 (pesan diawali
-			// "Pengajuan tidak bisa dikirim"). Kegagalan jaringan/proxy lainnya diabaikan
-			// (fail-open), sama seperti panel "Periksa Sebelum Kirim" di form.
-			if (String(preflightError?.message || '').startsWith('Pengajuan tidak bisa dikirim')) {
-				throw preflightError;
-			}
-			console.warn('[finance] pre-flight gate check gagal (diabaikan, fail-open):', preflightError);
-		}
-
-		// PA-09 butir 3: fail-open hanya untuk nominal kecil / ada alasan tertulis (form menyimpannya di
-		// dynamic_fields._preflight_fail_open_reason). Di atas itu: tolak, jangan loloskan diam-diam.
-		const failOpenCheck = evaluatePreflightFailOpen({
-			available: preflightAvailable,
-			total: formData.total_amount,
-			reason: formData.dynamic_fields?._preflight_fail_open_reason
-		});
-		if (!failOpenCheck.ok) throw new Error(failOpenCheck.message);
-
-		// PA-16: jumlah kosong/0 TIDAK lagi diam-diam menjadi 1, dan total header = Σ(jumlah × harga) item yang
-		// benar-benar dikirim (bukan angka dari form), supaya nominal penentu tier approval didukung rincian.
 		for (const it of items || []) {
 			if (!(Number(it.quantity) > 0)) {
 				throw new Error(`Jumlah untuk "${it.deskripsi || 'item'}" wajib diisi dan lebih dari 0.`);
 			}
 		}
-		const totalDariItem = (items || []).reduce((sum: number, it: any) => sum + Number(it.quantity) * (Number(it.harga) || 0), 0);
 
-		// 1. Generate nomor_pengajuan
-		options.onProgress?.('number');
-		let nomorPengajuan = await generatePengajuanAnggaranNumber();
+		options.onProgress?.('preflight');
+		const token = await getIdToken();
+		const idempotencyKey = options.idempotencyKey || generateIdempotencyKey();
 
-		// 2. Submit parent record
-		options.onProgress?.('header');
-		const parentData = {
-			nomor_pengajuan: nomorPengajuan,
-			pengaju_id: formData.pengaju_id || null,
-			nama_pengaju: formData.nama_pengaju,
-			department: formData.department || 'Project',
-			department_id: formData.department_id || null,
-			kategori: formData.kategori,
-			kategori_belanja: formData.kategori_belanja || null,
-			dynamic_fields: formData.dynamic_fields || null,
-			// G_PO / sync Pembelian↔Anggaran (dibuka kembali 22 Agu 2026): pr_id sebelumnya
-			// hook dorman. Sumber: field dinamis "PR Terkait" kategori material_supplier.
-			pr_id: formData.dynamic_fields?.pr_id || null,
-			urgency: formData.urgency || 'Normal',
-			tujuan_pengajuan: formData.tujuan_pengajuan,
-			tanggal_dibutuhkan: formData.tanggal_dibutuhkan,
-			payment_method: formData.payment_method || 'Transfer',
-			total_amount: totalDariItem,
-			comments: formData.comments || '',
-			project_id: formData.project_id,
-			// Fase 0.3 (Penajaman Pengajuan Anggaran v2, 18 Agu 2026): sisi lapangan tidak
-			// pernah mengisi budget_axis — ini akar kenapa ratusan record produksi dari jalur
-			// ini butuh backfill manual. project_id menentukan sumbu (project = RAB, kosong =
-			// pagu department); department_id tetap boleh terisi bersamaan (pemilik biaya).
-			budget_axis: formData.project_id ? 'project' : 'department',
-			penerima_dana_type: formData.penerima_dana_type || null,
-			penerima_dana_nama: formData.penerima_dana_nama || '',
-			bank_name: formData.bank_name || '',
-			bank_account_number: formData.bank_account_number || '',
-			bank_account_name: formData.bank_account_name || '',
-			// Penajaman Penerima Dana & Track Record v2, Fase 4 (11 Sep)
-			rekening_penerima_id: formData.rekening_penerima_id || null,
-			batch_rilis_target: preflightResult?.batch_rilis_target || formData.batch_rilis_target || null,
-			is_emergency_cutoff: Boolean(formData.is_emergency_cutoff),
-			emergency_cutoff_reason: formData.emergency_cutoff_reason || null,
-			created_by_email: formData.created_by_email || null,
-			// PC3-08 (FLD-11): kategori petty_cash wajib membawa dana tujuan isi ulang — tanpa ini sistem menebak fund dari departemen.
-			petty_cash_fund_id: formData.petty_cash_fund_id || null,
-			// Fase 3 (AI Analysis Engine v2.0): lampiran sungguhan, sebelumnya kotak
-			// dekoratif tanpa fungsi di form ini — M2M sama seperti sisi admin.
-			// Fase 0.1 (27 Agu 2026): multi-file (lampiran_file_ids). Pola persis
-			// budgetRequestApi.js::submitPengajuanAnggaran di admin; single tetap didukung.
-			lampiran:
-				formData.lampiran_file_ids && formData.lampiran_file_ids.length > 0
-					? formData.lampiran_file_ids.map((fileId: string) => ({ directus_files_id: fileId }))
-					: formData.lampiran_file_id
-						? [{ directus_files_id: formData.lampiran_file_id }]
-						: [],
-			// Fase 0.5: alasan pengecualian terstruktur bila lampiran benar-benar tidak ada
-			// untuk kategori yang mewajibkannya (G8) — lihat anggaran/baru/+page.svelte.
-			lampiran_exception_reason: formData.lampiran_exception_reason || null,
-			lampiran_exception_note: formData.lampiran_exception_note || null,
-			// Pengajuan Darurat Atas Nama (dari lapangan, Leader/Wakil/Supervisor): ditahan sampai pemohon konfirmasi.
-			// Otorisasi ditegakkan server di /api/pengajuan-atas-nama/finalisasi (tidak sah -> PA dibatalkan otomatis).
-			...(formData.is_on_behalf
-				? {
-						status: 'Menunggu Konfirmasi Pemohon',
-						is_on_behalf: true,
-						pemohon_status: 'menunggu',
-						pengaju_id: formData.pengaju_id,
-						pengisi_karyawan_id: formData.pengisi_karyawan_id,
-						alasan_darurat: formData.alasan_darurat
-					}
-				: { status: 'Pending' }),
-			finance_processed: false
-		};
-
-		// Lapis kedua anti-duplikat nomor (audit PA-0303, erp-epi docs/(analyst)
-		// audit-duplikat-nomor-pengajuan-anggaran.md, 10 Sep 2026): generatePengajuanAnggaranNumber()
-		// mempersempit race-nya, dan unique constraint di Directus (nomor_pengajuan) mencegah
-		// duplikat tersimpan -- tapi itu berarti create() BISA gagal kalau kandidat sempat
-		// direbut submit lain persis di antara pre-check dan insert. Retry dengan nomor baru
-		// sebelum menyerah, supaya user lapangan tidak melihat error mentah dari Directus
-		// untuk kejadian yang sebetulnya bisa pulih sendiri.
-		let createdParent: any = null;
-		const MAX_CREATE_ATTEMPTS = 3;
-		for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt++) {
-			try {
-				createdParent = await directus.request(createItem('pengajuan_anggaran', { ...parentData, nomor_pengajuan: nomorPengajuan }));
-				break;
-			} catch (createErr: any) {
-				const msg = String(createErr?.errors?.[0]?.message || createErr?.message || '').toLowerCase();
-				const isUniqueViolation = msg.includes('unique') || msg.includes('duplicate');
-				if (!isUniqueViolation || attempt === MAX_CREATE_ATTEMPTS - 1) throw createErr;
-				console.warn(`[finance] nomor_pengajuan ${nomorPengajuan} bentrok saat create, generate ulang & retry...`);
-				nomorPengajuan = await generatePengajuanAnggaranNumber();
-			}
-		}
-		if (!createdParent || !createdParent.id) {
-			throw new Error('Gagal membuat header pengajuan anggaran.');
-		}
-
-		const parentId = createdParent.id;
-
-		// 3. Submit items (separated for each relation)
-		options.onProgress?.('items');
-		for (const item of items) {
-			const resolvedCoa = resolveCoaForFieldItem(item, formData.kategori_belanja);
-			const itemPayload = {
-				pengajuan_anggaran_id: parentId,
-				deskripsi: item.deskripsi || '',
-				kategori_item: item.kategori_item || 'lain_lain',
-				vendor_name: item.vendor_name || '',
-				quantity: Number(item.quantity) || 1,
-				units: item.units || 'Pcs',
-				harga: Number(item.harga) || 0,
-				total: (Number(item.quantity) || 1) * (Number(item.harga) || 0),
-				notes: item.notes || '',
-				account_code: resolvedCoa
-			};
-			const createdItem = (await directus.request(createItem('items_pengajuan_anggaran', itemPayload))) as any;
-			// Guard: pastikan pengajuan_anggaran_id tersimpan dan tidak terlepas
-			if (createdItem && createdItem.id && createdItem.pengajuan_anggaran_id !== parentId) {
-				console.warn(`[createPengajuanAnggaran] Item #${createdItem.id} pengajuan_anggaran_id tidak cocok. Fallback update...`);
-				await directus.request(updateItem('items_pengajuan_anggaran', createdItem.id, {
-					pengajuan_anggaran_id: parentId
-				})).catch((e: any) => console.error('[createPengajuanAnggaran] Fallback patch failed:', e));
-			}
-		}
-
-		// 3.5 Evaluasi & simpan snapshot gate (audit 10 Sep 2026): sebelum ini, PA dari
-		// Dashboard Lapangan TIDAK PERNAH memanggil evaluateInterlockingGates setelah
-		// dibuat -- interlocking_status/interlocking_gates tetap NULL selamanya kecuali
-		// admin membuka Gate Wizard manual. paApprovalGate.js (erp-epi) membaca array
-		// gate kosong sebagai "tidak ada yang gagal" (fail-open), jadi gate WAJIB (G1-G20)
-		// tidak pernah ditegakkan untuk seluruh jalur submit lapangan. Pola di sini
-		// identik dgn evaluateInterlockingGates() di erp-epi budgetRequestApi.js: panggil
-		// endpoint validate admin (lewat proxy pengajuan-preflight yang sudah ada), lalu
-		// PATCH hasilnya balik ke record. Best-effort -- kegagalan di sini TIDAK boleh
-		// menggagalkan pengajuan yang sudah tersimpan.
-		// Audit hidden cost #1051 (20 Okt 2026): dulu kegagalan hanya console.warn sehingga PA (mis. PA-2610-0166)
-		// masuk antrean approval TANPA snapshot dan tidak ada yang tahu. Sekarang: retry 1x, lalu bila tetap gagal
-		// (a) penyebab dicatat ke gate_audit_log via server, (b) pengaju diberi peringatan (onWarning). PA tetap sah.
-		options.onProgress?.('evaluating_gate');
-		const snapshot = await runWithRetry(async () => {
-			const token = await getIdToken();
-			const evalRes = await fetch('/api/pengajuan-preflight', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-				body: JSON.stringify({ pengajuan_id: parentId })
-			});
-			const evalResult = await evalRes.json().catch(() => ({ available: false }));
-			if (!(evalRes.ok && evalResult.available && evalResult.status)) {
-				throw new Error(evalResult.reason || `Pemeriksa gate membalas ${evalRes.status}`);
-			}
-			await directus.request(
-				updateItem('pengajuan_anggaran', parentId, {
-					interlocking_status: evalResult.status,
-					interlocking_gates: evalResult.gates,
-					threshold_tier: evalResult.tier,
-					budget_check_result: evalResult.budget,
-					kategori_belanja: evalResult.kategori_belanja
-				})
-			);
+		const res = await fetch('/api/pengajuan-anggaran/submit', {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Authorization: `Bearer ${token}`
+			},
+			body: JSON.stringify({
+				mode: 'submit',
+				idempotency_key: idempotencyKey,
+				formData,
+				items
+			})
 		});
-		if (!snapshot.ok) {
-			console.warn('[finance] snapshot gate gagal tersimpan setelah retry untuk pengajuan', parentId, ':', snapshot.error?.message);
-			// Pelaporan audit juga best-effort: tidak boleh menggagalkan pengajuan.
-			getIdToken()
-				.then((token) =>
-					fetch('/api/pengajuan-anggaran-snapshot-gagal', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-						body: JSON.stringify({ pengajuan_id: parentId, attempts: snapshot.attempts, error: snapshot.error?.message || '' })
-					})
-				)
-				.catch((e) => console.warn('[finance] gagal melaporkan kegagalan snapshot gate (diabaikan):', e?.message));
-			options.onWarning?.(SNAPSHOT_FAILED_WARNING);
+
+		const payload = await res.json().catch(() => null);
+		if (payload?.preflight) {
+			options.onPreflightUpdate?.(payload.preflight);
 		}
 
-		// 4. Daftarkan ke Approval Engine admin (25 Agu 2026 — akar bug PA-0257: sebelum
-		// ini, record dari lapangan TIDAK PERNAH terdaftar ke approval_requests, sehingga
-		// admin tidak pernah melihat stepper/tombol approve dan pengajuan menggantung
-		// "Pending" selamanya). WAJIB berhasil, sama filosofi dengan sisi admin
-		// (submitPengajuanAnggaran::budgetRequestApi.js) — record yang sudah tersimpan
-		// TIDAK dihapus kalau ini gagal (menghindari kehilangan data pengaju), tapi
-		// pemanggil diberi tahu tegas supaya tidak mengira pengajuan sudah lengkap.
-		options.onProgress?.('approval');
-		if (formData.is_on_behalf) {
-			// Atas Nama: JANGAN daftar ke approval. Server memvalidasi wewenang lalu memberi tahu pemohon.
-			const token = await getIdToken();
-			const finRes = await fetch('/api/pengajuan-atas-nama/finalisasi', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-				body: JSON.stringify({ pengajuanId: parentId })
-			});
-			if (!finRes.ok) {
-				const errBody = await finRes.json().catch(() => ({}));
-				throw new Error(errBody?.message || 'Pengajuan atas nama ditolak server (' + finRes.status + ').');
-			}
-			return createdParent;
-		}
-		try {
-			const token = await getIdToken();
-			const approvalRes = await fetch('/api/pengajuan-anggaran-submit-approval', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-				body: JSON.stringify({
-					pengajuanId: parentId,
-					nomorPengajuan,
-					totalAmount: totalDariItem,
-					departmentKey: formData.department || null,
-					summary: formData.tujuan_pengajuan || formData.comments || null,
-					requesterId: formData.pengaju_id || null
-				})
-			});
-			if (!approvalRes.ok) {
-				const errBody = await approvalRes.json().catch(() => ({}));
-				throw new Error(errBody?.message || `Admin membalas ${approvalRes.status}`);
-			}
-		} catch (approvalError: any) {
-			console.error('[finance] gagal mendaftarkan pengajuan ke Approval Engine:', approvalError);
-			throw new Error(
-				`Pengajuan ${nomorPengajuan} tersimpan tapi GAGAL didaftarkan ke alur approval: ${approvalError?.message || 'error tidak diketahui'}. Hubungi Admin untuk didaftarkan manual — JANGAN kirim ulang pengajuan yang sama.`
-			);
+		if (!res.ok || !payload?.ok) {
+			const msg = payload?.message || `Gagal mengirim pengajuan anggaran (HTTP ${res.status}).`;
+			throw new Error(msg);
 		}
 
-		return createdParent;
+		return payload.data;
 	} catch (error) {
 		handleDirectusError(error);
-		return null;
+		throw error;
 	}
 }
 

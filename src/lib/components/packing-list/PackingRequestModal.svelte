@@ -551,6 +551,13 @@
 		templateNotesMap = m;
 	}
 
+	function makeBatchKey() {
+		return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+			? `plm-${crypto.randomUUID().slice(0, 24)}`
+			: `plm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+	}
+	let submitBatchBaseKey = $state<string>(makeBatchKey());
+
 	async function processSubmit() {
 		if (submitting) return;
 		submitting = true;
@@ -614,7 +621,7 @@
 						qty
 					};
 				});
-				const r = await submitPackingFromTemplate(pid, submitItems, pic, projectName);
+				const r = await submitPackingFromTemplate(pid, submitItems, pic, projectName, `${submitBatchBaseKey}-tpl`);
 				if (!r) ok = false;
 			}
 
@@ -622,24 +629,25 @@
 			if (rabSelected.length > 0) {
 				const r = await submitPackingRequest(
 					rabSelected.map((i: any) => ({ id: i.id, qty: i.qty, unit_price: i.unit_price })),
-					{ projectName, requesterName: pic }
+					{ projectName, requesterName: pic, submitBatchKey: `${submitBatchBaseKey}-rab` }
 				);
 				if (!r) ok = false;
 			}
 
 			// 3. Manual
 			if (manualValid.length > 0) {
-				const r = await createPackingListItems(pid, manualValid.map(i => ({ ...i, unit_price: 0 })), pic, projectName);
+				const r = await createPackingListItems(pid, manualValid.map(i => ({ ...i, unit_price: 0 })), pic, projectName, null, `${submitBatchBaseKey}-man`);
 				if (!r) ok = false;
 			}
-			
-			modalPersist.clear();
-			showConfirm = false;
-			open = false;
-			reset();
-			await tick();
 
 			if (ok) {
+				modalPersist.clear();
+				submitBatchBaseKey = makeBatchKey();
+				showConfirm = false;
+				open = false;
+				reset();
+				await tick();
+
 				const detailLines: string[] = [];
 				if (countTpl > 0) detailLines.push(`• Template: ${countTpl} item`);
 				if (countRab > 0) detailLines.push(`• RAB / RAP: ${countRab} item`);
@@ -662,7 +670,9 @@
 				alert(msg);
 				if (onsuccess) onsuccess();
 			} else {
-				alert('Sebagian data packing list gagal dikirim. Silakan periksa kembali daftar pengajuan Anda.');
+				// Tahap 2: jangan hapus draft/tutup modal saat gagal supaya leader bisa retry aman dengan batch key sama
+				showConfirm = false;
+				alert('Sebagian data packing list gagal dikirim. Draft Anda tetap tersimpan — silakan periksa kembali lalu kirim ulang.');
 			}
 		} catch (e: any) {
 			console.error('[PackingRequestModal] submit error:', e);

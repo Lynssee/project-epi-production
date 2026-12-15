@@ -38,7 +38,8 @@ export async function POST(event: RequestEvent) {
 			projectName: body?.projectName || null,
 			overrideAllowed,
 			firebaseUid: fbUser.localId,
-			alasanKeyakinan: sanitizeAlasanInput(body?.alasan_keyakinan)
+			alasanKeyakinan: sanitizeAlasanInput(body?.alasan_keyakinan),
+			submitBatchKey: body?.submit_batch_key || null
 		});
 		return json({ success: true, data: result });
 	} catch (e: any) {

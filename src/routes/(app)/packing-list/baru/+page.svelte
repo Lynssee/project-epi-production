@@ -683,6 +683,13 @@
 		if (result.ok) wizardOpen = false;
 	}
 
+	function makePlBatchKey() {
+		return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+			? `plp-${crypto.randomUUID().slice(0, 24)}`
+			: `plp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+	}
+	let plSubmitBatchBaseKey = $state<string>(makePlBatchKey());
+
 	async function processSubmit() {
 		if (submitting) return;
 		try {
@@ -708,7 +715,8 @@
 				const result = await submitPackingRequest(itemsToSubmit, {
 					projectName,
 					requesterName: currentKaryawanName || undefined,
-					alasanKeyakinan
+					alasanKeyakinan,
+					submitBatchKey: `${plSubmitBatchBaseKey}-rab`
 				});
 				if (!result) success = false;
 			}
@@ -720,12 +728,14 @@
 					validNewItems,
 					currentKaryawanName || 'Leader',
 					projectName,
-					alasanKeyakinan
+					alasanKeyakinan,
+					`${plSubmitBatchBaseKey}-new`
 				);
 				if (!result) success = false;
 			}
 
 			if (success) {
+				plSubmitBatchBaseKey = makePlBatchKey();
 				const forecastIds = validNewItems.map((i) => i.forecast_id).filter(Boolean) as string[];
 				if (forecastIds.length) {
 					const marked = await markForecastRequested(forecastIds, currentKaryawanName || 'Leader');

@@ -31,26 +31,47 @@ function inFuture(dateVal: string | null, nowMs: number): boolean {
 }
 
 /**
- * Override gate_enforcement (document_type spesifik menang atas '*') menimpa default_mode;
+ * Override gate_enforcement (kontrak skor hierarki identik dengan erp-epi gateEngine.js:
+ * jenis_pengajuan spesifik (+2) & document_type spesifik (+1) menang atas wildcard '*' / null)
+ * menimpa default_mode; baris nonaktif (is_active=false) diabaikan; definisi nonaktif = 'shadow';
  * lalu diklem ke 'shadow' bila enforce_from efektif masih di masa depan (Aturan #3 — anti
- * lockdown retroaktif untuk gate baru). def=null -> fallback 'soft' (gate belum terdaftar
- * di gate_definitions, bukan kondisi error).
+ * lockdown retroaktif). def=null -> fallbackWhenMissing (default 'soft' untuk kompatibilitas
+ * pemanggil eksisting, atau 'shadow' bila diminta eksplisit).
  */
 export function resolveEffectiveGateMode(
 	def: GateDefRow | null,
 	overrides: GateOverrideRow[],
 	documentType: string,
-	nowMs: number = Date.now()
+	nowMs: number = Date.now(),
+	fallbackWhenMissing: GateMode = 'soft'
 ): GateMode {
-	if (!def) return 'soft';
+	if (!def) return fallbackWhenMissing;
+	if ((def.is_active as unknown) === false || (def.is_active as unknown) === 0) return 'shadow';
 
 	let mode: GateMode = VALID_MODES.has(def.default_mode as GateMode) ? (def.default_mode as GateMode) : 'shadow';
 	let enforceFrom = def.enforce_from;
 
-	const specific = overrides.find((r) => r.document_type && r.document_type === documentType);
-	const generic = overrides.find((r) => !r.document_type || r.document_type === '*');
-	const chosen = specific || generic;
-	if (chosen && VALID_MODES.has(chosen.mode as GateMode)) {
+	let chosen: GateOverrideRow | null = null;
+	let bestScore = -1;
+	for (const r of overrides || []) {
+		if (!r) continue;
+		if ((r.is_active as unknown) === false || (r.is_active as unknown) === 0) continue;
+		if (!VALID_MODES.has(r.mode as GateMode)) continue;
+
+		const isDocSpecific = !!(r.document_type && r.document_type === documentType);
+		const isDocWildcard = !r.document_type || r.document_type === '*';
+		if (!isDocSpecific && !isDocWildcard) continue;
+
+		const isJenisSpecific = !!(r.jenis_pengajuan && r.jenis_pengajuan !== '*');
+		const score = (isJenisSpecific ? 2 : 0) + (isDocSpecific ? 1 : 0);
+
+		if (score > bestScore) {
+			bestScore = score;
+			chosen = r;
+		}
+	}
+
+	if (chosen) {
 		mode = chosen.mode as GateMode;
 		if (chosen.enforce_from) enforceFrom = chosen.enforce_from;
 	}
