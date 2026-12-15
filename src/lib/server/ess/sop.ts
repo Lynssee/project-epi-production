@@ -46,14 +46,22 @@ export function isReadableSop(sop: { status?: string | null; approval_status?: s
 
 /** SOP yang boleh dibaca siapa pun (baca = semua orang, sesuai rekomendasi gerbang 2.2). */
 export async function listPublishedSop(): Promise<SopDocumentRecord[]> {
+	// Hindari sort=-last_updated di PostgreSQL (NULLS FIRST meletakkan SOP tanpa last_updated di posisi teratas).
 	const query = new URLSearchParams({
 		fields: SOP_FIELDS,
 		filter: JSON.stringify({ _or: [{ status: { _eq: 'published' } }, { approval_status: { _eq: 'butuh_sosialisasi' } }] }),
-		sort: '-last_updated',
+		sort: '-id',
 		limit: '200'
 	});
 	const result = await directusServerJson<{ data: SopDocumentRecord[] }>(`/items/sop_documents?${query.toString()}`);
-	return result?.data || [];
+	return [...(result?.data || [])].sort((a, b) => {
+		const ta = a.last_updated ? Date.parse(a.last_updated) : -Infinity;
+		const tb = b.last_updated ? Date.parse(b.last_updated) : -Infinity;
+		const va = Number.isFinite(ta) ? ta : -Infinity;
+		const vb = Number.isFinite(tb) ? tb : -Infinity;
+		if (vb !== va) return vb - va;
+		return Number(b.id || 0) - Number(a.id || 0);
+	});
 }
 
 /** SOP yang men-generate training_program tertentu (Fase 4: tautan remediasi saat kuis gagal). */

@@ -53,8 +53,12 @@ export async function countUnread(karyawanId: number): Promise<number> {
 		filter: JSON.stringify({ karyawan_id: { _eq: karyawanId }, read: { _eq: false } }),
 		'aggregate[count]': 'id'
 	});
-	const result = await directusServerJson<{ data: { count: string | number }[] }>(`/items/app_notifications?${query.toString()}`);
-	return Number(result?.data?.[0]?.count || 0);
+	const result = await directusServerJson<{ data: { count: string | number | { id?: string | number } }[] }>(
+		`/items/app_notifications?${query.toString()}`
+	);
+	const raw = result?.data?.[0]?.count;
+	const value = raw && typeof raw === 'object' ? raw.id : raw;
+	return Number(value) || 0;
 }
 
 /** Ownership check dulu (karyawan_id harus milik pemanggil) sebelum menandai dibaca. */

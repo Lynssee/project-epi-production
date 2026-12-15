@@ -56,7 +56,7 @@ async function loadWallEvents(days: number, today: string): Promise<any[]> {
 
 	const pending = (async (): Promise<any[]> => {
 		const cfg = await directusServerJson<{ data: any[] }>(
-			`/items/celebration_config?filter[aktif][_eq]=1&filter[show_wall_of_fame][_eq]=1&fields=tipe_milestone&limit=-1`
+			`/items/celebration_config?filter[aktif][_eq]=true&filter[show_wall_of_fame][_eq]=true&fields=tipe_milestone&limit=-1`
 		);
 		const tipes = (cfg?.data || []).map((c) => c.tipe_milestone).filter(Boolean);
 		let rows: any[] = [];

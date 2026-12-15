@@ -4,6 +4,9 @@
 
 import { env } from '$env/dynamic/private';
 import { createServerCache, extractDirectusItemPrefix } from './serverCache';
+import { isDirectusAggregateEndpoint, normalizeDirectusAggregatePayload } from './directusAggregate';
+
+export { isDirectusAggregateEndpoint, normalizeDirectusAggregatePayload };
 
 const API_URL = env.DIRECTUS_API_URL || env.VITE_DIRECTUS_API_URL;
 const TOKEN = env.DIRECTUS_TOKEN || env.VITE_DIRECTUS_TOKEN;
@@ -124,6 +127,9 @@ export async function directusServerJson<T = any>(
 
 		if (res.ok) {
 			if (!isIdempotent) clearDirectusReadCache(endpoint);
+			if (parsed && isDirectusAggregateEndpoint(endpoint)) {
+				normalizeDirectusAggregatePayload(parsed);
+			}
 			return parsed;
 		}
 

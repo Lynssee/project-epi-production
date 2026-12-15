@@ -48,16 +48,27 @@ export const GET: RequestHandler = async (event) => {
 	if (onlyPerlu) filter._and = [{ id: { _in: perluIds.size ? [...perluIds] : [-1] } }];
 	if (stageFilter) filter._and.push({ track_stage: { _eq: stageFilter } });
 
+	// Di PostgreSQL, sort=-track_stage_at menempatkan ratusan SJ lama (track_stage_at NULL) di posisi #1 (NULLS FIRST),
+	// menggusur SJ aktif hari ini. Ambil batch terbaru berdasarkan -date_created,-id lalu urutkan efektif di JS.
 	const q = new URLSearchParams({
 		filter: JSON.stringify(filter),
 		fields: 'id,nomor_sj,status,track_stage,track_stage_at,track_evidence_pct,driver,delegated_driver_id,delegated_user_id,delivery_address,project_id,type,date_created,print_count,draft_status,reprint_status,pengaju_verification',
-		sort: '-track_stage_at,-date_created',
-		limit: '80'
+		sort: '-date_created,-id',
+		limit: '250'
 	});
 	const res = await directusServerJson<{ data: any[] }>(`/items/surat_jalan?${q.toString()}`).catch(() => ({ data: [] }));
 	const now = Date.now();
 
-	const rows = (res?.data || []).map((sj) => {
+	const sortedData = [...(res?.data || [])]
+		.sort((a, b) => {
+			const ta = a.track_stage_at || a.date_created ? Date.parse(a.track_stage_at || a.date_created) : 0;
+			const tb = b.track_stage_at || b.date_created ? Date.parse(b.track_stage_at || b.date_created) : 0;
+			const diff = (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+			return diff !== 0 ? diff : Number(b.id || 0) - Number(a.id || 0);
+		})
+		.slice(0, 80);
+
+	const rows = sortedData.map((sj) => {
 		const since = sj.track_stage_at || sj.date_created;
 		const ageMin = since ? Math.round((now - new Date(since).getTime()) / 60000) : null;
 		return {

@@ -95,13 +95,13 @@ async function loadRates(dx: Dx) {
 	if (fresh(cache.rates)) return cache.rates!.v;
 	const base = await safe(
 		'baca kalkulator_material_rate',
-		dx(`/items/kalkulator_material_rate?filter[active][_eq]=1&fields=id,code,name,category,unit,volume_solids,density,default_consumption,default_dft&limit=-1`).then((r: any) => r?.data || []),
+		dx(`/items/kalkulator_material_rate?filter[active][_eq]=true&fields=id,code,name,category,unit,volume_solids,density,default_consumption,default_dft&limit=-1`).then((r: any) => r?.data || []),
 		[] as any[]
 	);
 	// max_consumption = field opsional (apply = Lead); belum ada ⇒ query ini gagal ⇒ diabaikan.
 	const max = await safe(
 		'baca max_consumption (opsional)',
-		dx(`/items/kalkulator_material_rate?filter[active][_eq]=1&fields=id,max_consumption&limit=-1`).then((r: any) => r?.data || []),
+		dx(`/items/kalkulator_material_rate?filter[active][_eq]=true&fields=id,max_consumption&limit=-1`).then((r: any) => r?.data || []),
 		[] as any[]
 	);
 	const maxById = new Map(max.map((m: any) => [String(m.id), m.max_consumption]));

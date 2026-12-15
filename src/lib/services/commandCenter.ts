@@ -52,7 +52,8 @@ async function liveAggregate(widget: any): Promise<number | null> {
 		const res = await secureDirectusJson<any>(`/items/${data_collection}?${qs}`);
 		const row = res?.data?.[0];
 		if (!row) return 0;
-		const raw = data_aggregate === 'count' ? row.count : row[data_aggregate]?.[aggField];
+		const bucket = row[data_aggregate];
+		const raw = bucket && typeof bucket === 'object' ? bucket[aggField] : bucket;
 		return Number(raw) || 0;
 	} catch {
 		return null;

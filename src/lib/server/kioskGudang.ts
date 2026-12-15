@@ -315,10 +315,11 @@ export async function getPersiapanHarian(fgCategoryIds: number[]): Promise<Kiosk
 		dget<any>(
 			`/items/project_budgets?fields=id,material_name,qty,unit,packing_status,requested_at&filter[packing_status][_in]=requested,approved&sort=requested_at&limit=-1`
 		),
-		// 4. Finished Good yang stoknya > 0
+		// 4. Finished Good — stok_tersedia bertipe varchar di PostgreSQL sehingga filter _gt & sort server ditolak (HTTP 400).
+		// Ambil kolom ringan sesuai kategori FG, lalu filter > 0 dan urutkan numerik di JS.
 		fgCategoryIds.length
 			? dget<any>(
-					`/items/identitas_barang?fields=id,nama_barang_lengkap,satuan,stok_tersedia,parent_category${fgFilter}&filter[stok_tersedia][_gt]=0&sort=-stok_tersedia&limit=-1`
+					`/items/identitas_barang?fields=id,nama_barang_lengkap,satuan,stok_tersedia,parent_category${fgFilter}&limit=-1`
 				)
 			: Promise.resolve([])
 	]);
@@ -376,12 +377,15 @@ export async function getPersiapanHarian(fgCategoryIds: number[]): Promise<Kiosk
 		requested_at: r.requested_at || null
 	}));
 
-	const finish_good = fgItems.map((i) => ({
-		item_id: i.id,
-		nama_barang: i.nama_barang_lengkap,
-		satuan: i.satuan,
-		stok_tersedia: parseStok(i.stok_tersedia) || 0
-	}));
+	const finish_good = fgItems
+		.map((i) => ({
+			item_id: i.id,
+			nama_barang: i.nama_barang_lengkap,
+			satuan: i.satuan,
+			stok_tersedia: parseStok(i.stok_tersedia) || 0
+		}))
+		.filter((i) => i.stok_tersedia > 0)
+		.sort((a, b) => b.stok_tersedia - a.stok_tersedia);
 
 	return { reorder_alerts, spk_reservations, packing_pipeline, finish_good };
 }
@@ -458,8 +462,9 @@ export async function attachRackLocationsToOpnameItems(items: KioskOpnameItem[])
 
 /** Ambil rekomendasi item untuk opname saat search box kosong (item aktif / perlu verifikasi berkala). */
 export async function getOpnameRecommendations(limit = 12): Promise<KioskOpnameItem[]> {
+	// Filter last_stock_update _nnull wajib di PostgreSQL agar ribuan baris NULL tidak melompat ke atas (NULLS FIRST).
 	const rows = await dget<any>(
-		`/items/identitas_barang?fields=id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category&sort=-last_stock_update&limit=${limit}`
+		`/items/identitas_barang?fields=id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category&filter[last_stock_update][_nnull]=true&sort=-last_stock_update&limit=${limit}`
 	);
 	const items: KioskOpnameItem[] = rows.map((r: any) => ({
 		item_id: r.id,

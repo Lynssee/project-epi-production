@@ -19,10 +19,20 @@ export function getPreviewUrl(fileId: string): string {
 export async function getDokumenByProject(projectId: string | number) {
 	try {
 		const tag = docTag(projectId);
+		// Di PostgreSQL, _contains bersifat case-sensitive dan sort=-uploaded_on menaruh baris NULL di atas (NULLS FIRST).
 		const json = await secureDirectusJson(
-			`/files?filter[description][_contains]=${encodeURIComponent(tag)}&fields=id,title,type,filesize,filename_download,uploaded_on,description&sort=-uploaded_on&limit=100`
+			`/files?filter[description][_icontains]=${encodeURIComponent(tag)}&fields=id,title,type,filesize,filename_download,uploaded_on,description&limit=200`
 		);
-		return { success: true, data: json.data ?? [] };
+		const sorted = [...(json.data ?? [])]
+			.sort((a: any, b: any) => {
+				const ta = a?.uploaded_on ? Date.parse(a.uploaded_on) : -Infinity;
+				const tb = b?.uploaded_on ? Date.parse(b.uploaded_on) : -Infinity;
+				const va = Number.isFinite(ta) ? ta : -Infinity;
+				const vb = Number.isFinite(tb) ? tb : -Infinity;
+				return vb - va;
+			})
+			.slice(0, 100);
+		return { success: true, data: sorted };
 	} catch (error) {
 		console.error('getDokumenByProject error:', error);
 		return { success: false, data: [] };

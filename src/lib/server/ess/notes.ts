@@ -43,16 +43,38 @@ export async function listMyNotes(
 	const { status = 'active', type, tag } = opts;
 	const filterAnd: any[] = [{ karyawan_id: { _eq: karyawanId } }, { status: { _eq: status } }];
 	if (type) filterAnd.push({ type: { _eq: type } });
-	if (tag) filterAnd.push({ tags: { _contains: tag } });
 
+	// Di PostgreSQL, kolom `tags` bertipe JSON tidak mendukung filter `_contains` (HTTP 400)
+	// dan `sort=-is_pinned` meletakkan baris NULL di atas (NULLS FIRST). Tarik catatan user
+	// dengan sort stabil `-date_created,-id` lalu filter tag & urutkan pinned di JS.
 	const query = new URLSearchParams({
 		filter: JSON.stringify({ _and: filterAnd }),
 		fields: NOTE_FIELDS,
-		sort: '-is_pinned,-date_created',
-		limit: '200'
+		sort: '-date_created,-id',
+		limit: '-1'
 	});
 	const result = await directusServerJson<{ data: any[] }>(`/items/personal_notes?${query.toString()}`);
-	return (result?.data || []).map(normalize);
+	let items = (result?.data || []).map(normalize);
+
+	if (tag) {
+		const needle = tag.trim().toLowerCase();
+		items = items.filter((n) => {
+			const t: unknown = n.tags;
+			if (Array.isArray(t)) return t.some((v) => String(v ?? '').toLowerCase().includes(needle));
+			if (typeof t === 'string') return t.toLowerCase().includes(needle);
+			return false;
+		});
+	}
+
+	items.sort((a, b) => {
+		const pinDiff = (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0);
+		if (pinDiff !== 0) return pinDiff;
+		const ta = a.date_created ? Date.parse(a.date_created) : 0;
+		const tb = b.date_created ? Date.parse(b.date_created) : 0;
+		return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+	});
+
+	return items.slice(0, 200);
 }
 
 export async function createNote(

@@ -76,14 +76,24 @@ export async function resolveThread({
 
 /** Daftar thread milik user, terbaru dulu — untuk sidebar riwayat. */
 export async function listThreads(userEmail: string, limit = 30): Promise<ThreadSummary[]> {
+	// Hindari sort=-last_message_at di PostgreSQL (NULLS FIRST meletakkan thread baru tanpa pesan di atas).
+	const fetchLimit = Math.max(limit * 4, 200);
 	const qs = new URLSearchParams({
 		filter: JSON.stringify({ user_email: { _eq: userEmail } }),
 		fields: 'id,title,last_message_at,date_created',
-		sort: '-last_message_at',
-		limit: String(limit)
+		sort: '-date_created',
+		limit: String(fetchLimit)
 	});
 	const res = await directusServerJson<{ data?: ThreadSummary[] }>(`/items/ai_conversations?${qs.toString()}`).catch(() => null);
-	return res?.data || [];
+	return [...(res?.data || [])]
+		.sort((a, b) => {
+			const aTs = a.last_message_at || a.date_created;
+			const bTs = b.last_message_at || b.date_created;
+			const ta = aTs ? Date.parse(aTs) : 0;
+			const tb = bTs ? Date.parse(bTs) : 0;
+			return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+		})
+		.slice(0, limit);
 }
 
 /**

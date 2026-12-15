@@ -27,6 +27,7 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { requireUser, type FirebaseVerifiedUser } from '$lib/server/firebaseAuth';
 import { directusServerFetch, directusServerUpload, directusServerJson } from '$lib/server/directus';
+import { isDirectusAggregateEndpoint, normalizeDirectusAggregatePayload } from '$lib/server/directusAggregate';
 import { recordDirectusRequest, refererPath, type CacheStatus } from '../../health/pulse/directusLatencyTracker';
 import { coalesced, coalescedRefCached, dropInflight, isProxyRefCacheCollection } from './coalesce';
 import { canViewHseSensitiveFields, stripHseIncidentSensitiveFields } from '$lib/server/hse/hseGuard';
@@ -545,6 +546,15 @@ async function handle(event: RequestEvent): Promise<Response> {
 		let finalBody: string | Uint8Array = resContentType.includes('application/json')
 			? await upstream.text()
 			: new Uint8Array(await upstream.arrayBuffer());
+		if (upstream.ok && typeof finalBody === 'string' && resContentType.includes('application/json') && isDirectusAggregateEndpoint(search)) {
+			try {
+				const parsed = JSON.parse(finalBody);
+				const { changed } = normalizeDirectusAggregatePayload(parsed);
+				if (changed) finalBody = JSON.stringify(parsed);
+			} catch {
+				/* respons bukan JSON valid -- biarkan apa adanya */
+			}
+		}
 		profileRequest(typeof finalBody === 'string' ? Buffer.byteLength(finalBody) : finalBody.byteLength);
 
 		if (upstream.ok && reportGateRejected && typeof finalBody === 'string' && resContentType.includes('application/json')) {
