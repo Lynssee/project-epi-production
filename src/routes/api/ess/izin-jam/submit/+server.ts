@@ -11,6 +11,7 @@ import type { RequestHandler } from './$types';
 import { authenticateEss } from '$lib/server/ess/attendanceGuard';
 import { directusServerJson } from '$lib/server/directus';
 import { todayJakarta } from '$lib/server/ess/time';
+import { getSisaCutiTahunIni } from '$lib/server/ess/cuti';
 import { verifyFace } from '$lib/server/ess/faceVerify';
 import { createApprovalRequest } from '$lib/server/approvalSubmit';
 
@@ -58,33 +59,20 @@ async function sumJamBulanIni(karyawanId: number, kategoriId: number): Promise<n
 }
 
 /**
- * Sisa cuti tahunan — versi ringkas untuk gate cuti_jam (bukan replikasi penuh
- * getSisaCuti di hrdCutiApi.js yang punya prorata+carry-over+cuti-bersama; itu
- * admin-only/erp-epi-1-only. Cukup akurat untuk gate submit, keputusan akhir tetap
- * di tangan atasan/HRD saat approval.
+ * Sisa cuti tahunan untuk gate cuti_jam: saldo resmi (getSisaCutiTahunIni — aturan sama dengan
+ * Admin HRD: kebijakan_cuti, cuti bersama, carry-over, pemakaian Disetujui termasuk rekap HRD)
+ * dikurangi Cuti Jam-Jaman tahun ini yang masih hidup di izin_jam_request (belum menjadi baris
+ * cuti_karyawan). Tiap kejadian cuti_jam memotong 0.5 hari (sesuai kebijakan dokumen).
  */
 async function estimasiSisaCutiTahunan(karyawanId: number): Promise<number> {
-	const tahun = new Date().getFullYear();
-	const [kategoriRes, karyawanRes, terpakaiRes, izinJamRes] = await Promise.all([
-		directusServerJson<{ data: { kuota_hari: number }[] }>(
-			`/items/cuti_kategori?filter[kelompok][_eq]=tahunan&limit=1&fields=kuota_hari`
-		),
-		directusServerJson<{ data: { tanggal_masuk: string } }>(`/items/karyawan/${karyawanId}?fields=tanggal_masuk`),
-		directusServerJson<{ data: { jumlah_hari: number }[] }>(
-			`/items/cuti_karyawan?filter[karyawan_id][_eq]=${karyawanId}&filter[status][_eq]=Disetujui&filter[jenis_cuti][_eq]=Cuti Tahunan&filter[tanggal_mulai][_gte]=${tahun}-01-01&fields=jumlah_hari&limit=-1`
-		),
-		directusServerJson<{ data: { estimasi_durasi_jam: number }[] }>(
-			`/items/izin_jam_request?filter[karyawan_id][_eq]=${karyawanId}&filter[kategori_id.kode][_eq]=cuti_jam&filter[status][_nin]=ditolak,kedaluwarsa&filter[tanggal][_gte]=${tahun}-01-01&fields=estimasi_durasi_jam&limit=-1`
+	const tahun = todayJakarta().slice(0, 4);
+	const [saldo, izinJamRes] = await Promise.all([
+		getSisaCutiTahunIni(karyawanId),
+		directusServerJson<{ data: { id: number }[] }>(
+			`/items/izin_jam_request?filter[karyawan_id][_eq]=${karyawanId}&filter[kategori_id.kode][_eq]=cuti_jam&filter[status][_nin]=ditolak,kedaluwarsa&filter[tanggal][_gte]=${tahun}-01-01&fields=id&limit=-1`
 		)
 	]);
-
-	const hakTahunan = Number(kategoriRes?.data?.[0]?.kuota_hari) || 12;
-	const terpakaiHari = (terpakaiRes?.data || []).reduce((s, c) => s + (Number(c.jumlah_hari) || 0), 0);
-	const terpakaiJamKeCutiJam = (izinJamRes?.data || []).reduce((s, r) => s + (Number(r.estimasi_durasi_jam) || 0), 0);
-	// Konversi kasar: tiap kejadian cuti_jam memotong 0.5 hari (sesuai kebijakan dokumen),
-	// bukan proporsional jam — jadi dihitung per baris, bukan dari total jam.
-	const kejadianCutiJam = (izinJamRes?.data || []).length;
-	return hakTahunan - terpakaiHari - kejadianCutiJam * 0.5;
+	return saldo.sisa - (izinJamRes?.data || []).length * 0.5;
 }
 
 export const POST: RequestHandler = async (event) => {

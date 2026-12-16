@@ -125,22 +125,39 @@
 						</div>
 					</div>
 
-					{#if sisaCuti.potongan_cuti_bersama > 0}
-						<div class="glass-panel rounded-2xl p-4">
-							<p class="text-xs font-semibold mb-3" style="color: var(--sys-label3)">Rincian Pemakaian</p>
+					<div class="glass-panel rounded-2xl p-4">
+						<p class="text-xs font-semibold mb-3" style="color: var(--sys-label3)">Rincian Saldo</p>
+						{#if sisaCuti.eligible === false}
+							<p class="text-sm mb-2" style="color: var(--sys-label3)">
+								Belum berhak cuti tahunan (masa kerja &lt; 1 tahun){#if sisaCuti.eligible_date}
+									— berhak mulai <span class="font-bold" style="color: var(--sys-label)">{formatDate(sisaCuti.eligible_date)}</span>{/if}.
+							</p>
+						{:else}
 							<div class="flex items-center justify-between text-sm mb-2">
-								<span style="color: var(--sys-label3)">Pengajuan disetujui</span>
-								<span class="font-bold" style="color: var(--sys-label)">{sisaCuti.terpakai_pengajuan} hari</span>
+								<span style="color: var(--sys-label3)">Jatah tahun {sisaCuti.tahun ?? ''}</span>
+								<span class="font-bold" style="color: var(--sys-label)">{sisaCuti.hak_tahunan ?? sisaCuti.total_hak} hari</span>
 							</div>
+						{/if}
+						{#if (sisaCuti.carry_over ?? 0) > 0 || (sisaCuti.carry_over_hangus ?? 0) > 0}
+							<div class="flex items-center justify-between text-sm mb-2">
+								<span style="color: var(--sys-label3)">Sisa tahun lalu{#if sisaCuti.carry_over_batas} (s/d {formatDate(sisaCuti.carry_over_batas)}){/if}</span>
+								<span class="font-bold" style="color: var(--sys-label)">{sisaCuti.carry_over ?? 0} hari</span>
+							</div>
+						{/if}
+						<div class="flex items-center justify-between text-sm mb-2">
+							<span style="color: var(--sys-label3)">Cuti disetujui &amp; rekap HRD</span>
+							<span class="font-bold" style="color: var(--sys-label)">{sisaCuti.terpakai_pengajuan} hari</span>
+						</div>
+						{#if sisaCuti.potongan_cuti_bersama > 0}
 							<div class="flex items-center justify-between text-sm">
 								<span style="color: var(--sys-label3)">Cuti bersama (libur nasional)</span>
 								<span class="font-bold" style="color: var(--sys-label)">{sisaCuti.potongan_cuti_bersama} hari</span>
 							</div>
-							<p class="text-xs mt-3 pt-3 border-t border-white/10" style="color: var(--sys-label4)">
-								Cuti bersama yang sudah lewat otomatis memotong jatah cuti tahunan sesuai kebijakan perusahaan — tidak perlu diajukan manual.
-							</p>
-						</div>
-					{/if}
+						{/if}
+						<p class="text-xs mt-3 pt-3 border-t border-white/10" style="color: var(--sys-label4)">
+							Cuti bersama yang sudah lewat otomatis memotong jatah cuti tahunan. Sisa tahun lalu dipakai lebih dulu dan hangus setelah batasnya.
+						</p>
+					</div>
 				{/if}
 			</div>
 

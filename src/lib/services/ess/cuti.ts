@@ -33,12 +33,22 @@ export interface CutiRecord {
 	} | null;
 }
 
+/** Saldo cuti tahunan — lihat getSisaCutiTahunIni (server/ess/cuti.ts) & cutiQuota.ts. */
 export interface SisaCuti {
+	tahun?: number;
 	total_hak: number;
 	terpakai: number;
 	sisa: number;
+	/** Pengajuan Disetujui + status "C" dari rekap HRD (tanpa cuti bersama). */
 	terpakai_pengajuan: number;
 	potongan_cuti_bersama: number;
+	hak_tahunan?: number;
+	/** Sisa tahun lalu yang masih berlaku / sudah terpakai sebelum hangus. */
+	carry_over?: number;
+	carry_over_hangus?: number;
+	carry_over_batas?: string;
+	eligible?: boolean;
+	eligible_date?: string | null;
 }
 
 export interface CutiStatus {

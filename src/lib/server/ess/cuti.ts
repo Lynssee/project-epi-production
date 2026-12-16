@@ -6,6 +6,14 @@
 import { directusServerJson } from '$lib/server/directus';
 import { listKaryawanIdsByDivisi } from '$lib/server/ess/divisi';
 import { todayJakarta } from '$lib/server/ess/time';
+import {
+	hitungSaldoCutiBerantai,
+	isPotongCutiTahunan,
+	type BarisCuti,
+	type KategoriCuti,
+	type KebijakanCuti,
+	type SaldoCuti
+} from '$lib/server/ess/cutiQuota';
 
 export interface CutiRecord {
 	id: string;
@@ -242,18 +250,6 @@ export async function applyCutiApprovalToAbsensi(cuti: {
 	return result;
 }
 
-interface KebijakanCuti {
-	hak_tahunan_hari: number;
-	carry_over_expiry_bulan: number;
-	carry_over_expiry_tanggal: number;
-	cuti_bersama_potong_kuota: boolean;
-}
-const DEFAULT_KEBIJAKAN_CUTI: KebijakanCuti = {
-	hak_tahunan_hari: 12,
-	carry_over_expiry_bulan: 3,
-	carry_over_expiry_tanggal: 31,
-	cuti_bersama_potong_kuota: true
-};
 
 /** Jenis yang dikecualikan dari aturan "tidak dadakan" — sakit bersifat darurat/tidak terduga. */
 const JENIS_DIKECUALIKAN_DADAKAN = new Set(['Cuti Sakit']);
@@ -319,110 +315,123 @@ async function fetchKebijakanCutiMinimum(tahun: number): Promise<number> {
 	}
 }
 
-async function fetchKebijakanCuti(tahun: number): Promise<KebijakanCuti> {
-	try {
-		const result = await directusServerJson<{ data: Partial<KebijakanCuti>[] }>(
-			`/items/kebijakan_cuti?filter[tahun_berlaku][_eq]=${tahun}&limit=1`
-		);
-		const found = result?.data?.[0];
-		return found ? { ...DEFAULT_KEBIJAKAN_CUTI, ...found } : DEFAULT_KEBIJAKAN_CUTI;
-	} catch {
-		return DEFAULT_KEBIJAKAN_CUTI;
-	}
+// ─── Saldo cuti tahunan ──────────────────────────────────────────────────────────────────────
+// Rumus ada di cutiQuota.ts (murni, identik dengan erp-epi-1 cutiQuota.js). Di sini hanya pengambilan
+// data: 1 request per karyawan (cuti_karyawan 3 tahun) + data bersama (kebijakan, kategori, cuti
+// bersama) yang di-cache singkat supaya tidak diambil ulang tiap karyawan membuka ESS.
+
+const CACHE_SALDO_TTL_MS = 60 * 1000;
+const cacheSaldo = new Map<string, { exp: number; p: Promise<unknown> }>();
+function cached<T>(key: string, loader: () => Promise<T>): Promise<T> {
+	const hit = cacheSaldo.get(key);
+	if (hit && hit.exp > Date.now()) return hit.p as Promise<T>;
+	const p = loader().catch((e) => {
+		cacheSaldo.delete(key);
+		throw e;
+	});
+	cacheSaldo.set(key, { exp: Date.now() + CACHE_SALDO_TTL_MS, p });
+	return p;
 }
 
-/** Cuti bersama baru memotong kuota setelah tanggalnya lewat — hindari pemotongan di muka untuk hari libur yang belum terjadi. */
-async function fetchCutiBersamaCount(tahun: number): Promise<number> {
-	try {
-		const todayStr = new Date().toISOString().slice(0, 10);
-		const batasAkhir = todayStr < `${tahun}-12-31` ? todayStr : `${tahun}-12-31`;
+/** Semua baris kebijakan_cuti (sedikit, 1 per tahun) → per tahun_berlaku. */
+function fetchKebijakanCutiSemua(): Promise<Map<number, Partial<KebijakanCuti>>> {
+	return cached('kebijakan', async () => {
+		const result = await directusServerJson<{ data: (Partial<KebijakanCuti> & { tahun_berlaku: number })[] }>(
+			`/items/kebijakan_cuti?limit=-1&fields=tahun_berlaku,hak_tahunan_hari,carry_over_expiry_bulan,carry_over_expiry_tanggal,cuti_bersama_potong_kuota`
+		);
+		const map = new Map<number, Partial<KebijakanCuti>>();
+		for (const k of result?.data || []) {
+			const { tahun_berlaku, ...rest } = k;
+			// Kolom kosong di Directus jangan menimpa default.
+			map.set(Number(tahun_berlaku), Object.fromEntries(Object.entries(rest).filter(([, v]) => v != null)));
+		}
+		return map;
+	});
+}
+
+function fetchKategoriCutiMap(): Promise<Map<string, KategoriCuti>> {
+	return cached('kategori', async () => {
+		const result = await directusServerJson<{ data: KategoriCuti[] }>(
+			`/items/cuti_kategori?limit=-1&fields=id,nama,kelompok,potong_cuti_tahunan`
+		);
+		return new Map((result?.data || []).map((c) => [String(c.id), c]));
+	});
+}
+
+/** Tanggal cuti bersama aktif [dari, sampai] — dipotong dari kuota hanya bila sudah lewat. */
+function fetchCutiBersamaDates(dari: string, sampai: string): Promise<string[]> {
+	return cached(`cb_${dari}_${sampai}`, async () => {
 		const query = new URLSearchParams({
 			'filter[is_cuti_bersama][_eq]': 'true',
-			'filter[date][_gte]': `${tahun}-01-01`,
-			'filter[date][_lte]': batasAkhir,
+			'filter[date][_gte]': dari,
+			'filter[date][_lte]': sampai,
 			'filter[is_active][_neq]': 'false',
-			fields: 'id',
+			fields: 'date',
 			limit: '-1'
 		});
-		const result = await directusServerJson<{ data: { id: number }[] }>(`/items/holidays?${query.toString()}`);
-		return (result?.data || []).length;
-	} catch {
-		return 0;
-	}
-}
-
-function hitungHakProrata(hakPenuh: number, tanggalMasuk: string | null, tahun: number): number {
-	if (!tanggalMasuk) return hakPenuh;
-	const [mY, mM] = tanggalMasuk.split('-').map(Number);
-	if (mY !== tahun) return hakPenuh;
-	const bulanEfektif = 12 - (mM - 1);
-	return Math.round((hakPenuh * bulanEfektif) / 12);
-}
-
-async function sumCutiTahunanTerpakai(karyawanId: number, tahun: number): Promise<number> {
-	const query = new URLSearchParams({
-		'filter[karyawan_id][_eq]': String(karyawanId),
-		'filter[status][_eq]': 'Disetujui',
-		'filter[jenis_cuti][_eq]': 'Cuti Tahunan',
-		'filter[tanggal_mulai][_gte]': `${tahun}-01-01`,
-		'filter[tanggal_mulai][_lte]': `${tahun}-12-31`,
-		fields: 'jumlah_hari',
-		limit: '-1'
+		const result = await directusServerJson<{ data: { date: string }[] }>(`/items/holidays?${query.toString()}`);
+		return (result?.data || []).map((h) => String(h.date).slice(0, 10));
 	});
-	const result = await directusServerJson<{ data: { jumlah_hari: number }[] }>(`/items/cuti_karyawan?${query.toString()}`);
-	return (result?.data || []).reduce((sum, c) => sum + (Number(c.jumlah_hari) || 0), 0);
+}
+
+export interface SaldoCutiEss extends SaldoCuti {
+	tahun: number;
+	/** Hari cuti dari pengajuan / rekap HRD (tanpa cuti bersama). */
+	terpakai_pengajuan: number;
+	/** Alias cuti_bersama_terpotong — dipakai UI lama. */
+	potongan_cuti_bersama: number;
 }
 
 /**
- * Fase 4 (4.2/4.4): saldo cuti tahunan — replikasi getSisaCuti() di hrdCutiApi.js (erp-epi-1)
- * supaya konsisten dengan Admin HRD: prorata masa kerja, carry-over (hangus sesuai kebijakan_cuti),
- * cuti bersama memotong kuota. HANYA jenis 'Cuti Tahunan'.
+ * Saldo cuti tahunan karyawan tahun berjalan (WIB) — aturan sama persis dengan getSisaCuti()
+ * di Admin HRD (erp-epi-1). Lihat cutiQuota.ts untuk aturannya.
  */
-export async function getSisaCutiTahunIni(
-	karyawanId: number,
-	includeCarryOver = true
-): Promise<{ total_hak: number; terpakai: number; sisa: number; terpakai_pengajuan: number; potongan_cuti_bersama: number }> {
-	const tahun = new Date().getFullYear();
-	const [kebijakan, karyawanRes, terpakai, cutiBersamaCount] = await Promise.all([
-		fetchKebijakanCuti(tahun),
+export async function getSisaCutiTahunIni(karyawanId: number, includeCarryOver = true): Promise<SaldoCutiEss> {
+	const hariIni = todayJakarta();
+	const tahun = Number(hariIni.slice(0, 4));
+	const dari = `${tahun - 2}-01-01`;
+	const sampai = `${tahun}-12-31`;
+
+	const cutiQuery = new URLSearchParams({
+		'filter[karyawan_id][_eq]': String(karyawanId),
+		'filter[status][_eq]': 'Disetujui',
+		'filter[tanggal_mulai][_gte]': dari,
+		'filter[tanggal_mulai][_lte]': sampai,
+		fields: 'tanggal_mulai,jumlah_hari,jenis_cuti,sub_jenis_cuti_khusus,kategori_id',
+		limit: '-1'
+	});
+	const [kebijakanMap, kategoriById, cutiBersama, karyawanRes, cutiRes] = await Promise.all([
+		fetchKebijakanCutiSemua(),
+		fetchKategoriCutiMap(),
+		fetchCutiBersamaDates(dari, sampai),
 		directusServerJson<{ data: { tanggal_masuk: string | null } }>(`/items/karyawan/${karyawanId}?fields=tanggal_masuk`),
-		sumCutiTahunanTerpakai(karyawanId, tahun),
-		fetchCutiBersamaCount(tahun)
+		directusServerJson<{ data: BarisCuti[] }>(`/items/cuti_karyawan?${cutiQuery.toString()}`)
 	]);
 
-	const hakProrata = hitungHakProrata(kebijakan.hak_tahunan_hari, karyawanRes?.data?.tanggal_masuk || null, tahun);
-
-	let carryOver = 0;
-	if (includeCarryOver) {
-		const now = new Date();
-		const expiry = new Date(tahun, kebijakan.carry_over_expiry_bulan - 1, kebijakan.carry_over_expiry_tanggal);
-		if (now <= expiry) {
-			const sisaTahunLalu = await getSisaCutiTahunLalu(karyawanId, tahun - 1);
-			carryOver = Math.max(0, sisaTahunLalu.sisa);
-		}
+	const pemakaianPerTahun = new Map<number, BarisCuti[]>();
+	for (const row of cutiRes?.data || []) {
+		if (!isPotongCutiTahunan(row, kategoriById)) continue;
+		const th = Number(String(row.tanggal_mulai || '').slice(0, 4));
+		if (!pemakaianPerTahun.has(th)) pemakaianPerTahun.set(th, []);
+		pemakaianPerTahun.get(th)!.push(row);
 	}
 
-	const potonganCutiBersama = kebijakan.cuti_bersama_potong_kuota ? cutiBersamaCount : 0;
-	const totalHak = hakProrata + carryOver;
-	const totalTerpakai = terpakai + potonganCutiBersama;
-	return {
-		total_hak: totalHak,
-		terpakai: totalTerpakai,
-		sisa: totalHak - totalTerpakai,
-		terpakai_pengajuan: terpakai,
-		potongan_cuti_bersama: potonganCutiBersama
-	};
-}
+	const saldo = hitungSaldoCutiBerantai(
+		{
+			tanggalMasuk: karyawanRes?.data?.tanggal_masuk || null,
+			hariIni,
+			kebijakanTahun: (th) => kebijakanMap.get(th) || {},
+			pemakaianTahun: (th) => pemakaianPerTahun.get(th) || [],
+			cutiBersamaTahun: (th) => cutiBersama.filter((d) => d.startsWith(`${th}-`) && d <= hariIni)
+		},
+		tahun,
+		includeCarryOver
+	);
 
-/** 1 langkah rekursi (tanpa carry-over lagi) untuk hitung sisa cuti tahun sebelumnya — cegah rantai tak berujung. */
-async function getSisaCutiTahunLalu(karyawanId: number, tahun: number): Promise<{ total_hak: number; terpakai: number; sisa: number }> {
-	const [kebijakan, karyawanRes, terpakai, cutiBersamaCount] = await Promise.all([
-		fetchKebijakanCuti(tahun),
-		directusServerJson<{ data: { tanggal_masuk: string | null } }>(`/items/karyawan/${karyawanId}?fields=tanggal_masuk`),
-		sumCutiTahunanTerpakai(karyawanId, tahun),
-		fetchCutiBersamaCount(tahun)
-	]);
-	const hakProrata = hitungHakProrata(kebijakan.hak_tahunan_hari, karyawanRes?.data?.tanggal_masuk || null, tahun);
-	const potonganCutiBersama = kebijakan.cuti_bersama_potong_kuota ? cutiBersamaCount : 0;
-	return { total_hak: hakProrata, terpakai: terpakai + potonganCutiBersama, sisa: hakProrata - (terpakai + potonganCutiBersama) };
+	return {
+		...saldo,
+		tahun,
+		terpakai_pengajuan: saldo.terpakai - saldo.cuti_bersama_terpotong,
+		potongan_cuti_bersama: saldo.cuti_bersama_terpotong
+	};
 }

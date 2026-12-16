@@ -16,6 +16,7 @@ import { runSearch } from './searchService';
 import { directusServerJson } from './directus';
 import { isProjectAllowed, resolveEquipmentActiveProjectIds } from './aiProjectScope';
 import { resolveKaryawanByEmail } from './ess/karyawan';
+import { getSisaCutiTahunIni } from './ess/cuti';
 import { denganBarangAktif } from '$lib/barangAktif';
 
 /** Resolve satu proyek (id+name) dari kata kunci nama/kode, TIDAK memfilter izin — panggil isProjectAllowed setelahnya. */
@@ -480,8 +481,10 @@ export const TOOL_EXECUTORS: Record<string, (input: any, ctx: ToolExecCtx) => Pr
 		const karyawan = ctx.userEmail ? await resolveKaryawanByEmail(ctx.userEmail) : null;
 		if (!karyawan) return { error: 'Akun Anda belum terhubung ke data karyawan. Hubungi Admin untuk pemetaan identitas.' };
 
-		const [karyawanRes, cutiRes] = await Promise.all([
-			directusServerJson<{ data: any }>(`/items/karyawan/${karyawan.id}?fields=total_cuti,cuti_terpakai`).catch(() => null),
+		// Saldo dihitung dengan aturan yang sama dengan ESS > Cuti Saya & Admin HRD (getSisaCutiTahunIni),
+		// bukan field statis karyawan.total_cuti/cuti_terpakai yang tidak pernah diperbarui.
+		const [saldo, cutiRes] = await Promise.all([
+			getSisaCutiTahunIni(karyawan.id),
 			directusServerJson<{ data: any[] }>(
 				`/items/cuti_karyawan?${new URLSearchParams({
 					filter: JSON.stringify({ karyawan_id: { _eq: karyawan.id } }),
@@ -492,8 +495,6 @@ export const TOOL_EXECUTORS: Record<string, (input: any, ctx: ToolExecCtx) => Pr
 			).catch(() => null)
 		]);
 
-		const totalCuti = Number(karyawanRes?.data?.total_cuti) || 0;
-		const cutiTerpakai = Number(karyawanRes?.data?.cuti_terpakai) || 0;
 		const pengajuanTerbaru = (cutiRes?.data || []).map((r: any) => ({
 			jenis: r.jenis_cuti,
 			tanggal_mulai: r.tanggal_mulai,
@@ -504,9 +505,14 @@ export const TOOL_EXECUTORS: Record<string, (input: any, ctx: ToolExecCtx) => Pr
 
 		return {
 			karyawan: karyawan.nama_karyawan,
-			total_jatah: totalCuti,
-			terpakai: cutiTerpakai,
-			sisa: totalCuti - cutiTerpakai,
+			tahun: saldo.tahun,
+			total_jatah: saldo.total_hak,
+			sisa_tahun_lalu: saldo.carry_over,
+			terpakai_pengajuan_dan_rekap_hrd: saldo.terpakai_pengajuan,
+			potongan_cuti_bersama: saldo.cuti_bersama_terpotong,
+			terpakai: saldo.terpakai,
+			sisa: saldo.sisa,
+			berhak_cuti_mulai: saldo.eligible ? null : saldo.eligible_date,
 			pengajuan_terbaru: pengajuanTerbaru,
 			referensi: 'ESS > Cuti Saya'
 		};
