@@ -244,6 +244,29 @@ export async function masukkanKeSesiAktif(p: { itemId: number; rakId: number | n
 }
 
 /**
+ * Kode sesi `counting` yang memuat (rak, barang) ini, atau null. Dipakai menu In-Out Harian untuk
+ * MENAHAN mutasi pada barang yang sedang dihitung (mutasi di tengah hitungan mencemari selisih opname).
+ * Mode legacy / tidak ada sesi → null. Gagal baca → null + log (fail-open, sama dengan jalur kiosk lain).
+ */
+export async function sesiCountingUntuk(itemId: number, rakId: number): Promise<string | null> {
+	try {
+		const cfg = await readOpnameLapanganConfig();
+		if (!cfg.sessionMode) return null;
+		const sesi = await dget(`/items/${SESSION}?filter[status][_eq]=counting&sort=-id&limit=50&fields=id,kode`);
+		if (!sesi.length) return null;
+		const lines = await dget(
+			`/items/${LINE}?filter[session][_in]=${sesi.map((s) => s.id).join(',')}&filter[item_id][_eq]=${itemId}&filter[rak_id][_eq]=${rakId}&limit=1&fields=session`
+		);
+		if (!lines[0]) return null;
+		const hit = sesi.find((s) => s.id === Number(idOf(lines[0].session)));
+		return (hit?.kode as string) || 'aktif';
+	} catch (e) {
+		console.warn('[opnameSesi] cek sesi counting gagal, mutasi tidak ditahan:', (e as Error)?.message || e);
+		return null;
+	}
+}
+
+/**
  * Kiosk blind count (server-side): item yang punya baris di sesi `counting` ber-blind_count untuk (rak) ini TIDAK boleh
  * menerima stok sistem di layar kiosk. Mengembalikan set item_id yang harus di-blind. Mode legacy / tak ada sesi / gagal baca -> kosong.
  */

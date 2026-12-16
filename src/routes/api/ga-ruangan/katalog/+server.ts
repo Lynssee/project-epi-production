@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authenticateEss } from '$lib/server/ess/attendanceGuard';
 import { directusServerJson } from '$lib/server/directus';
+import { QS_BARANG_AKTIF } from '$lib/barangAktif';
 
 /**
  * Pencarian katalog barang untuk form sensus (Barang per Ruangan via QR Patroli, Fase 3).
@@ -14,7 +15,7 @@ export const GET: RequestHandler = async (event) => {
 	await authenticateEss(event);
 	const q = (event.url.searchParams.get('q') || '').trim();
 	const kategori = event.url.searchParams.get('kategori') || '';
-	const parts: string[] = ['fields=id,nama_barang_lengkap,parent_category', 'limit=20', 'sort=nama_barang_lengkap'];
+	const parts: string[] = ['fields=id,nama_barang_lengkap,parent_category', 'limit=20', 'sort=nama_barang_lengkap', QS_BARANG_AKTIF.slice(1)];
 	if (q) parts.push(`filter[nama_barang_lengkap][_icontains]=${encodeURIComponent(q)}`);
 	const catId = KATEGORI_MAP[kategori];
 	if (catId) parts.push(`filter[parent_category][_eq]=${catId}`);

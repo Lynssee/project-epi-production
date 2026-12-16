@@ -16,6 +16,7 @@ import { runSearch } from './searchService';
 import { directusServerJson } from './directus';
 import { isProjectAllowed, resolveEquipmentActiveProjectIds } from './aiProjectScope';
 import { resolveKaryawanByEmail } from './ess/karyawan';
+import { denganBarangAktif } from '$lib/barangAktif';
 
 /** Resolve satu proyek (id+name) dari kata kunci nama/kode, TIDAK memfilter izin — panggil isProjectAllowed setelahnya. */
 async function resolveProjectByName(q: string): Promise<{ id: number; name: string } | null> {
@@ -258,7 +259,7 @@ export const TOOL_EXECUTORS: Record<string, (input: any, ctx: ToolExecCtx) => Pr
 		if (!Number.isFinite(quantity) || quantity <= 0) return { error: 'Parameter "quantity" harus angka lebih dari 0.' };
 
 		const qs = new URLSearchParams({
-			filter: JSON.stringify({ nama_barang_lengkap: { _icontains: itemQ } }),
+			filter: JSON.stringify(denganBarangAktif({ nama_barang_lengkap: { _icontains: itemQ } })),
 			fields: 'id,nama_barang_lengkap,satuan',
 			limit: '1'
 		});

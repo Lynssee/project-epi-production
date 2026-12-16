@@ -7,11 +7,12 @@ import { directusServerJson } from '$lib/server/directus';
 import { requireKioskSession } from '$lib/server/kioskAuth';
 import { listTerminalGudang, profilForGudang } from '$lib/server/kioskProfil';
 import { menusForProfil } from '$lib/kiosk/profilGudang';
+import { readKioskInOutSettings } from '$lib/server/kioskSettings';
 
 export const GET: RequestHandler = async (event) => {
 	const session = requireKioskSession(event);
 	const gudangId = Number(event.url.searchParams.get('gudang_id'));
-	const [options, profil, karyawanRes] = await Promise.all([
+	const [options, profil, karyawanRes, inout] = await Promise.all([
 		listTerminalGudang({ includeZona: true }),
 		Number.isFinite(gudangId) && gudangId > 0 ? profilForGudang(gudangId) : Promise.resolve(null),
 		// File 07 §2.4 — Menu Gudang perlu tahu kiosk_menu_access untuk menyaring tile,
@@ -21,8 +22,10 @@ export const GET: RequestHandler = async (event) => {
 		).catch((e) => {
 			console.error('[api/kiosk/gudang/profil] gagal baca kiosk_menu_access', e);
 			return { data: [] };
-		})
+		}),
+		// Kiosk In-Out (4 Des 2026): tile hanya tampil bila mode bukan `nonaktif`. Memakai cache setelan kiosk.
+		readKioskInOutSettings().catch(() => null)
 	]);
 	const menuAccess = Array.isArray(karyawanRes?.data?.[0]?.kiosk_menu_access) ? karyawanRes.data[0].kiosk_menu_access : [];
-	return json({ options, profil, menus: menusForProfil(profil), menuAccess });
+	return json({ options, profil, menus: menusForProfil(profil), menuAccess, inoutMode: inout?.mode ?? 'nonaktif' });
 };

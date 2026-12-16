@@ -17,6 +17,7 @@ import { directusServerJson } from '$lib/server/directus';
 import { allocateSjiNomor } from '$lib/server/sjiNumber';
 import { createApprovalRequest } from '$lib/server/approvalSubmit';
 import { notifySjiSubmitted } from '$lib/server/sjiNotify';
+import { denganBarangAktif } from '$lib/barangAktif';
 
 async function resolveKaryawan(user: { localId: string; email: string }) {
 	const byUid = await getKaryawanByFirebaseUid(user.localId).catch(() => null);
@@ -124,7 +125,7 @@ export const GET: RequestHandler = async (event) => {
 	if (searchQ != null) {
 		const q = searchQ.trim();
 		if (q.length < 2) return json({ data: [] });
-		const filter = encodeURIComponent(JSON.stringify({ nama_barang_lengkap: { _icontains: q } }));
+		const filter = encodeURIComponent(JSON.stringify(denganBarangAktif({ nama_barang_lengkap: { _icontains: q } }))); // F6
 		const res = await directusServerJson<{ data: any[] }>(
 			`/items/identitas_barang?filter=${filter}&fields=id,nama_barang_lengkap,satuan,stok_tersedia,is_borrowable,consumable&limit=20`
 		);

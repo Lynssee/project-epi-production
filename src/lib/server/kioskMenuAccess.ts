@@ -26,7 +26,15 @@ async function menuAccessMode(): Promise<'shadow' | 'enforce'> {
 			`/items/system_settings?filter[setting_key][_eq]=kiosk.menu_access_mode&limit=1`
 		);
 		const raw = res?.data?.[0]?.setting_value;
-		if (raw === 'enforce') mode = 'enforce';
+		// ERP /settings/kiosk menyimpan nilai ini sebagai JSON (JSON.stringify('enforce') = '"enforce"');
+		// terima juga teks polos untuk baris yang diisi manual di Directus.
+		let nilai: unknown = raw;
+		try {
+			nilai = typeof raw === 'string' ? JSON.parse(raw) : raw;
+		} catch {
+			/* teks polos */
+		}
+		if (nilai === 'enforce') mode = 'enforce';
 	} catch (e) {
 		console.error('[kioskMenuAccess] gagal baca kiosk.menu_access_mode, default shadow:', e);
 	}
@@ -84,6 +92,15 @@ export async function requireKioskMenu(karyawanId: number, key: KioskMenuKey, la
 		throw error(403, `Anda belum diberi akses menu "${label}". Minta admin menambahkannya di Akses Kiosk.`);
 	}
 	await logShadowAccess(karyawanId, key, label);
+}
+
+/** Wajib punya menu ini TANPA melihat mode shadow/enforce — untuk fitur yang sedang uji coba
+ *  terbatas (mis. Kiosk In-Out mode `uji`): hanya karyawan yang dicentang yang boleh memakai. */
+export async function requireKioskMenuStrict(karyawanId: number, key: KioskMenuKey, label: string): Promise<void> {
+	const akses = await fetchMenuAccess(karyawanId);
+	if (!akses.includes(key)) {
+		throw error(403, `Menu "${label}" sedang uji coba dan hanya untuk karyawan yang diberi akses. Minta admin menambahkannya di Akses Kiosk.`);
+	}
 }
 
 /** Wajib punya SALAH SATU dari beberapa menu (dipakai endpoint GET read-only yang dibagi

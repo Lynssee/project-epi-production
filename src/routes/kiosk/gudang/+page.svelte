@@ -18,7 +18,8 @@
 		IconArrowsExchange,
 		IconTruckDelivery,
 		IconPackageImport,
-		IconTruckLoading
+		IconTruckLoading,
+		IconPackageExport
 	} from '@tabler/icons-svelte';
 	import { PROFIL_LABEL, menusForProfil, type ProfilKiosk, type MenuGudangKey } from '$lib/kiosk/profilGudang';
 	import { TEKS_GUDANG } from '$lib/kiosk/teks';
@@ -48,8 +49,11 @@
 		konsumsi: 'konsumsi_bahan',
 		'fg-terima': 'fg_receive',
 		'muat-sj': 'muat_sj',
-		transfer: 'gudang_transfer'
+		transfer: 'gudang_transfer',
+		inout: 'gudang_inout'
 	};
+	// Kiosk In-Out harian: mode `nonaktif` → tile disembunyikan (setelan ERP /settings/kiosk).
+	let inoutMode = $state<string>('nonaktif');
 
 	async function loadProfil(id: number | null) {
 		try {
@@ -60,6 +64,7 @@
 			profil = data.profil ?? null;
 			menus = data.menus?.length ? data.menus : menusForProfil(null);
 			menuAccess = data.menuAccess || [];
+			inoutMode = data.inoutMode || 'nonaktif';
 		} catch {
 			/* offline / gagal: tetap semua menu */
 		}
@@ -197,6 +202,17 @@
 			theme: 'amber',
 			show: true,
 			badge: 0
+		},
+		{
+			key: 'inout' as MenuGudangKey,
+			href: '/kiosk/gudang/inout',
+			tag: inoutMode === 'uji' ? 'Harian · Uji coba' : 'Harian',
+			label: 'Barang Keluar Harian',
+			desc: 'Catat barang keluar rak di luar dokumen (consumable, pemakaian, dll.)',
+			icon: IconPackageExport,
+			theme: 'rose',
+			show: inoutMode !== 'nonaktif',
+			badge: 0
 		}
 	]);
 </script>
@@ -242,7 +258,7 @@
 		</div>
 	{:else}
 		<div class="tiles-grid">
-			{#each tiles.filter((t) => t.show && menus.includes(t.key) && (!TILE_MENU_KEY[t.key] || menuAccess.includes(TILE_MENU_KEY[t.key]))) as t (t.key)}
+			{#each tiles.filter((t) => t.show && menus.includes(t.key) && (!TILE_MENU_KEY[t.key] || menuAccess.includes(TILE_MENU_KEY[t.key]!))) as t (t.key)}
 				<button class="tile-card theme-{t.theme}" onclick={() => goto(t.href)}>
 					<div class="tile-icon-box">
 						<t.icon size={30} stroke-width={2.2} />

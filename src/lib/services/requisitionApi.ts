@@ -5,6 +5,7 @@
 
 import { getIdToken } from './secureDirectus';
 import { secureDirectusJson } from './secureDirectus';
+import { QS_BARANG_AKTIF } from '$lib/barangAktif';
 
 async function authedFetch(path: string, options: RequestInit = {}) {
 	const token = await getIdToken();
@@ -77,7 +78,7 @@ export async function searchIdentitasBarang(query: string) {
 	const url = q
 		? `/items/identitas_barang?filter[nama_barang_lengkap][_icontains]=${encodeURIComponent(q)}&fields=id,nama_barang_lengkap,satuan,harga_beli,stok_tersedia,kode_item,item_group_id&limit=20`
 		: `/items/identitas_barang?fields=id,nama_barang_lengkap,satuan,harga_beli,stok_tersedia,kode_item,item_group_id&limit=20&sort=nama_barang_lengkap`;
-	const res = await secureDirectusJson(url);
+	const res = await secureDirectusJson(url + QS_BARANG_AKTIF); // F6: tanpa barang nonaktif/merged
 	return res?.data || [];
 }
 
@@ -94,7 +95,8 @@ export async function fetchEquivalentSuggestions(itemGroupId: string | null | un
 		`/items/identitas_barang?filter[item_group_id][_eq]=${encodeURIComponent(itemGroupId)}` +
 		`&filter[id][_neq]=${excludeItemId}` +
 		`&filter[group_approval_status][_eq]=approved` +
-		`&fields=id,nama_barang_lengkap,satuan,harga_beli,stok_tersedia,kode_item&limit=50`;
+		`&fields=id,nama_barang_lengkap,satuan,harga_beli,stok_tersedia,kode_item&limit=50` +
+		QS_BARANG_AKTIF;
 	const res = await secureDirectusJson(url);
 	const data = res?.data || [];
 	return data

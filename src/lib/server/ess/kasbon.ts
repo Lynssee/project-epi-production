@@ -4,6 +4,7 @@
 
 import { directusServerJson } from '$lib/server/directus';
 import { listKaryawanIdsByDivisi, listKaryawanIdsUnderKepala } from '$lib/server/ess/divisi';
+import { todayJakarta } from '$lib/server/ess/time';
 
 export interface KasbonRecord {
 	id: number;
@@ -146,6 +147,7 @@ interface KonfigurasiKasbon {
 	tenorMaxBulan: number;
 	maxAktif: number;
 	jedaHari: number;
+	blackoutMinggu: number[];
 }
 
 /** Konfigurasi kasbon dari konfigurasi_payroll_rate (dikelola admin HRD) — fallback ke
@@ -153,7 +155,7 @@ interface KonfigurasiKasbon {
 export async function getKonfigurasiKasbon(): Promise<KonfigurasiKasbon> {
 	try {
 		const result = await directusServerJson<{ data: any[] }>(
-			`/items/konfigurasi_payroll_rate?filter[key][_eq]=current&limit=1&fields=kasbon_plafon_multiplier,kasbon_plafon_per_status_kerja,kasbon_tenor_max_bulan,kasbon_max_aktif,kasbon_jeda_hari`
+			`/items/konfigurasi_payroll_rate?filter[key][_eq]=current&limit=1&fields=kasbon_plafon_multiplier,kasbon_plafon_per_status_kerja,kasbon_tenor_max_bulan,kasbon_max_aktif,kasbon_jeda_hari,kasbon_blackout_minggu`
 		);
 		const cfg = result?.data?.[0];
 		return {
@@ -163,17 +165,46 @@ export async function getKonfigurasiKasbon(): Promise<KonfigurasiKasbon> {
 				: {},
 			tenorMaxBulan: Number(cfg?.kasbon_tenor_max_bulan) || 3,
 			maxAktif: Number(cfg?.kasbon_max_aktif) || 1,
-			jedaHari: Number(cfg?.kasbon_jeda_hari) || 30
+			jedaHari: Number(cfg?.kasbon_jeda_hari) || 30,
+			blackoutMinggu: parseBlackoutMinggu(cfg?.kasbon_blackout_minggu)
 		};
 	} catch {
-		return { plafonMultiplier: 1, plafonPerStatusKerja: {}, tenorMaxBulan: 3, maxAktif: 1, jedaHari: 30 };
+		return { plafonMultiplier: 1, plafonPerStatusKerja: {}, tenorMaxBulan: 3, maxAktif: 1, jedaHari: 30, blackoutMinggu: [...DEFAULT_BLACKOUT_MINGGU] };
 	}
 }
 
-/** Fase 2 (Q9): blackout dua minggu terakhir Desember (tutup buku tahunan) — tidak boleh mengajukan
- * kasbon baru di rentang ini. */
-function isDalamBlackoutDesember(now: Date): boolean {
-	return now.getMonth() === 11 && now.getDate() >= 15; // getMonth() 0-based, 11 = Desember
+/** Default minggu tutup pengajuan kasbon bila konfigurasi kosong: minggu 1 & 4 setiap bulan
+ * (cut-off payroll). Minggu 2 & 3 tetap buka. */
+export const DEFAULT_BLACKOUT_MINGGU = [1, 4];
+
+/** Minggu ke-berapa dalam bulan berdasarkan tanggal: 1 = tgl 1-7, 2 = 8-14, 3 = 15-21,
+ * 4 = tgl 22 s/d akhir bulan (tgl 29-31 tetap dihitung minggu 4). */
+export function mingguKeDalamBulan(tanggal: number): number {
+	return Math.min(4, Math.ceil(tanggal / 7));
+}
+
+/** Normalisasi nilai field `kasbon_blackout_minggu` (JSON array). null/tak valid → default [1,4];
+ * array kosong [] → tidak ada minggu tutup. */
+export function parseBlackoutMinggu(raw: unknown): number[] {
+	if (!Array.isArray(raw)) return [...DEFAULT_BLACKOUT_MINGGU];
+	return [...new Set(raw.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 4))].sort((a, b) => a - b);
+}
+
+/** Cek tutup pengajuan berdasarkan tanggal WIB (bukan jam server/klien). */
+export function cekBlackoutKasbon(now: Date, blackoutMinggu: number[]): { tutup: boolean; minggu: number } {
+	const tanggal = Number(todayJakarta(now).slice(8, 10));
+	const minggu = mingguKeDalamBulan(tanggal);
+	return { tutup: blackoutMinggu.includes(minggu), minggu };
+}
+
+const RENTANG_MINGGU: Record<number, string> = { 1: '1-7', 2: '8-14', 3: '15-21', 4: '22-akhir bulan' };
+
+export function pesanBlackoutKasbon(minggu: number, blackoutMinggu: number[]): string {
+	const buka = [1, 2, 3, 4].filter((m) => !blackoutMinggu.includes(m));
+	const infoBuka = buka.length
+		? ` Pengajuan dibuka pada minggu ${buka.join(' & ')} (tgl ${buka.map((m) => RENTANG_MINGGU[m]).join(', ')}).`
+		: '';
+	return `Pengajuan kasbon ditutup pada minggu ${minggu} (tgl ${RENTANG_MINGGU[minggu]}) karena proses tutup buku payroll.${infoBuka}`;
 }
 
 /**
@@ -201,7 +232,7 @@ export function resolveEffectivePlafon(
 /**
  * Validasi server sebelum submit kasbon baru (S2 dokumen rencana — bukan hanya cek UI):
  * plafon nyata (T1), tenor <= tenor maks, jumlah kasbon aktif < maks (T12), jeda setelah lunas
- * (Q9), blackout tutup buku Desember (Q9).
+ * (Q9), minggu tutup buku payroll (default minggu 1 & 4, diatur via kasbon_blackout_minggu).
  */
 export async function assertKasbonEligible(
 	karyawanId: number,
@@ -216,8 +247,9 @@ export async function assertKasbonEligible(
 		listKasbonByKaryawan(karyawanId)
 	]);
 
-	if (isDalamBlackoutDesember(new Date())) {
-		return { ok: false, message: 'Pengajuan kasbon ditutup sementara (blackout tutup buku, 15-31 Desember). Silakan ajukan kembali awal Januari.' };
+	const blackout = cekBlackoutKasbon(new Date(), konfig.blackoutMinggu);
+	if (blackout.tutup) {
+		return { ok: false, message: pesanBlackoutKasbon(blackout.minggu, konfig.blackoutMinggu) };
 	}
 
 	const plafon = resolveEffectivePlafon(karyawanRes?.data || {}, konfig);

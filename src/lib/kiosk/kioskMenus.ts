@@ -12,6 +12,7 @@ export const KIOSK_MENUS = [
 	{ key: 'gudang_pick', label: 'Ambil Barang (Picking)', grup: 'Gudang' },
 	{ key: 'gudang_opname', label: 'Hitung Stok (Opname)', grup: 'Gudang' },
 	{ key: 'gudang_transfer', label: 'Transfer Antar Gudang', grup: 'Gudang' },
+	{ key: 'gudang_inout', label: 'Barang Masuk/Keluar Harian', grup: 'Gudang' },
 	{ key: 'siapkan_sj', label: 'Siapkan SJ (TTD Gudang)', grup: 'Pengiriman' },
 	{ key: 'muat_sj', label: 'Muat Barang', grup: 'Pengiriman' },
 	{ key: 'papan_sj', label: 'Papan Pantau SJ', grup: 'Pengiriman' },

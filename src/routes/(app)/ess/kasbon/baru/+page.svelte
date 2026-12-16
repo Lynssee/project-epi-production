@@ -16,6 +16,7 @@
 	let plafon = $state(0);
 	let tenorMaxBulan = $state(3);
 	let bisaAjukanBaru = $state(true);
+	let pesanTutup = $state<string | null>(null);
 
 	let nominal = $state<number | null>(null);
 	let tenor = $state(3);
@@ -31,6 +32,7 @@
 			plafon = status.plafon;
 			tenorMaxBulan = status.tenorMaxBulan;
 			bisaAjukanBaru = status.bisaAjukanBaru;
+			pesanTutup = status.pengajuanTutup ? status.pesanTutup || 'Pengajuan kasbon sedang ditutup.' : null;
 			tenor = Math.min(tenor, tenorMaxBulan);
 		} catch (err: any) {
 			errorMsg = err?.message || 'Gagal memuat data kasbon.';
@@ -46,7 +48,7 @@
 	let cicilanEstimasi = $derived(nominal && tenor ? Math.round(nominal / tenor) : 0);
 	// H-07 fix: plafon<=0 berarti kasbon TIDAK diizinkan, bukan tanpa batas — jangan lolos.
 	let canSubmit = $derived(
-		bisaAjukanBaru && !!nominal && nominal > 0 && plafon > 0 && nominal <= plafon && tenor > 0 && tenor <= tenorMaxBulan && !!keterangan.trim() && !submitting
+		bisaAjukanBaru && !pesanTutup && !!nominal && nominal > 0 && plafon > 0 && nominal <= plafon && tenor > 0 && tenor <= tenorMaxBulan && !!keterangan.trim() && !submitting
 	);
 
 	async function handleSubmit() {
@@ -79,6 +81,11 @@
 			<button class="mt-5 px-4 py-2 rounded-lg text-[12px] font-semibold text-white" style="background: var(--p, var(--g))" onclick={() => goto('/ess/kasbon')}>
 				Kembali ke Riwayat Kasbon
 			</button>
+		</div>
+	{:else if pesanTutup}
+		<div class="glass-panel rounded-2xl p-8 text-center max-w-md mx-auto mt-10">
+			<h3 class="text-base font-bold mb-2" style="color: var(--sys-label)">Pengajuan Kasbon Sedang Ditutup</h3>
+			<p class="text-[12px]" style="color: var(--sys-label3)">{pesanTutup}</p>
 		</div>
 	{:else if !bisaAjukanBaru}
 		<div class="glass-panel rounded-2xl p-8 text-center max-w-md mx-auto mt-10">

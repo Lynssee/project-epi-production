@@ -6,6 +6,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { authenticateEss } from '$lib/server/ess/attendanceGuard';
 import { directusServerJson } from '$lib/server/directus';
+import { QS_BARANG_AKTIF } from '$lib/barangAktif';
 
 let cachedWarehouses: { data: any[]; expiry: number } | null = null;
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -45,6 +46,7 @@ export const GET: RequestHandler = async (event) => {
 			`/items/identitas_barang?fields=id,kode_item,nama_barang_lengkap,satuan` +
 				`&filter[_or][0][nama_barang_lengkap][_icontains]=${encoded}` +
 				`&filter[_or][1][kode_item][_icontains]=${encoded}` +
+				QS_BARANG_AKTIF + // F6
 				`&sort=nama_barang_lengkap&limit=25`
 		)
 			.then((res) => res?.data || [])

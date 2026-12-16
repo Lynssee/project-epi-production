@@ -9,6 +9,8 @@
 // Sekarang: tiap KATA wajib cocok (urutan bebas) di salah satu kolom identitas, barang `merged`
 // disembunyikan, dan pemanggil bisa meminta halaman berikutnya (offset).
 
+import { FILTER_BUKAN_MERGED } from '$lib/barangAktif';
+
 export const KOLOM_CARI = [
 	'nama_barang_lengkap',
 	'kode_item',
@@ -43,7 +45,8 @@ export function filterCariBarang(q: string): Record<string, unknown> | null {
 	const cocok = {
 		_and: [
 			...kata.map((k) => ({ _or: KOLOM_CARI.map((f) => ({ [f]: { _icontains: k } })) })),
-			{ _or: [{ status: { _null: true } }, { status: { _neq: 'merged' } }] }
+			// Barang NONAKTIF (cutoff) sengaja tetap muncul: menghitungnya mengaktifkan lagi (aktifkanBilaCutoff).
+			FILTER_BUKAN_MERGED
 		]
 	};
 	const term = String(q).trim();

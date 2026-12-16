@@ -169,7 +169,7 @@ export async function fetchLedgerQtyForGudang(gudangId: number, itemIds?: number
 	let path =
 		`/items/stock_transactions?filter[gudang_id][_eq]=${gudangId}` +
 		`&filter[status][_nin]=rejected,pending_approval` +
-		`&filter[_or][0][verification_status][_null]=true&filter[_or][1][verification_status][_neq]=pending` +
+		`&filter[_or][0][verification_status][_null]=true&filter[_or][1][verification_status][_nin]=pending,rejected` +
 		`&fields=item_id,previous_stock,new_stock,quantity,category_transaction&limit=-1`;
 	if (itemIds && itemIds.length > 0) {
 		const cleanIds = [...new Set(itemIds.filter((id) => Number.isFinite(id) && id > 0))];
@@ -1162,7 +1162,7 @@ async function ledgerStrict(gudangId: number, itemId: number): Promise<number> {
 	const tx = await dgetStrict<any>(
 		`/items/stock_transactions?filter[gudang_id][_eq]=${gudangId}&filter[item_id][_eq]=${itemId}` +
 			`&filter[status][_nin]=rejected,pending_approval` +
-			`&filter[_or][0][verification_status][_null]=true&filter[_or][1][verification_status][_neq]=pending` +
+			`&filter[_or][0][verification_status][_null]=true&filter[_or][1][verification_status][_nin]=pending,rejected` +
 			`&fields=previous_stock,new_stock,quantity,category_transaction&limit=-1`
 	);
 	return tx.reduce((sum, t) => sum + ledgerDelta(t), 0);

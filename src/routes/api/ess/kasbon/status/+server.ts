@@ -7,7 +7,9 @@ import {
 	getKonfigurasiKasbon,
 	computeJadwalAngsuran,
 	listKasbonPaymentLog,
-	resolveEffectivePlafon
+	resolveEffectivePlafon,
+	cekBlackoutKasbon,
+	pesanBlackoutKasbon
 } from '$lib/server/ess/kasbon';
 
 export const GET: RequestHandler = async (event) => {
@@ -42,6 +44,8 @@ export const GET: RequestHandler = async (event) => {
 		})
 	);
 
+	const blackout = cekBlackoutKasbon(new Date(), konfig.blackoutMinggu);
+
 	return json({
 		riwayat,
 		plafon,
@@ -49,6 +53,8 @@ export const GET: RequestHandler = async (event) => {
 		maxAktif: konfig.maxAktif,
 		jumlahAktif: aktif.length,
 		sisaAktif,
-		bisaAjukanBaru: aktif.length < konfig.maxAktif
+		bisaAjukanBaru: aktif.length < konfig.maxAktif,
+		pengajuanTutup: blackout.tutup,
+		pesanTutup: blackout.tutup ? pesanBlackoutKasbon(blackout.minggu, konfig.blackoutMinggu) : null
 	});
 };

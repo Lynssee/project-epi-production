@@ -79,7 +79,7 @@
 			theme: 'orange',
 			// File 07 §2.4 — dulu selalu tampil untuk SEMUA orang, satu sentuhan dari
 			// picking/opname yang endpoint-nya (sekarang) memang menggerbangi akses.
-			show: ['gudang_stok', 'gudang_pick', 'gudang_opname', 'gudang_transfer', 'fg_receive', 'muat_sj'].some((k) =>
+			show: ['gudang_stok', 'gudang_pick', 'gudang_opname', 'gudang_transfer', 'fg_receive', 'muat_sj', 'gudang_inout'].some((k) =>
 				kioskMenuAccess.includes(k)
 			)
 		},

@@ -12,6 +12,7 @@
 // di sini — guard sebenarnya ada di modal SO erp-epi).
 import directus from './directus';
 import { readItems } from '@directus/sdk';
+import { denganBarangAktif } from '$lib/barangAktif';
 
 export interface ProdukOption {
 	id: number;
@@ -38,7 +39,7 @@ export async function searchProdukForHarga(query: string): Promise<ProdukOption[
 	if (q.length < 2) return [];
 	const rows = (await directus.request(
 		readItems('identitas_barang', {
-			filter: { nama_barang_lengkap: { _icontains: q } },
+			filter: denganBarangAktif({ nama_barang_lengkap: { _icontains: q } }) as any,
 			fields: ['id', 'nama_barang_lengkap', 'harga_jual', 'harga_jual_floor'],
 			limit: 15
 		})

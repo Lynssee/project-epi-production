@@ -30,6 +30,8 @@ export async function catatHitungFisikRak(input: {
 	client_txn_id: string;
 	karyawan_id: number;
 	karyawan_nama: string;
+	/** Diteruskan ke adjustOpnameRak (Kiosk In-Out mode tunggu_approval). */
+	wajibApproval?: boolean;
 }): Promise<HitungFisikRakHasil> {
 	const masukSesi = await masukkanKeSesiAktif({
 		itemId: input.item_id,
@@ -62,7 +64,8 @@ export async function catatHitungFisikRak(input: {
 		label: input.label,
 		client_txn_id: input.client_txn_id,
 		karyawan_id: input.karyawan_id,
-		karyawan_nama: input.karyawan_nama
+		karyawan_nama: input.karyawan_nama,
+		wajibApproval: input.wajibApproval
 	});
 }
 

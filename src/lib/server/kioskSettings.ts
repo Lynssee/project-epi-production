@@ -5,12 +5,18 @@
 // 60 detik cukup: perubahan admin tetap terasa dalam ±1 menit tanpa restart server.
 
 import { directusServerJson } from '$lib/server/directus';
+import {
+	KIOSK_INOUT_SETTING_KEY,
+	normalizeKioskInOutSettings,
+	type KioskInOutSettings
+} from '$lib/kiosk/kioskInOutSettings';
 
 export const KIOSK_SETTING_KEYS = [
 	'kiosk.session_timeout_minutes',
 	'kiosk.enabled',
 	'kiosk.session_timeout_per_menu',
-	'kiosk.cari_barang.limit'
+	'kiosk.cari_barang.limit',
+	'kiosk.inout'
 ] as const;
 
 const TTL_MS = 60 * 1000;
@@ -98,6 +104,14 @@ export const CARI_LIMIT_DEFAULT = 50;
 export async function readKioskCariLimit(): Promise<number> {
 	const n = Number(parseJson((await readRaw()).get('kiosk.cari_barang.limit')));
 	return Number.isFinite(n) && n > 0 ? Math.min(200, Math.max(10, Math.round(n))) : CARI_LIMIT_DEFAULT;
+}
+
+/**
+ * Setelan menu Barang Masuk/Keluar Harian (`kiosk.inout`, diatur di ERP /settings/kiosk).
+ * Ikut query & cache yang sama dengan setelan kiosk lain. Gagal baca → default (mode nonaktif).
+ */
+export async function readKioskInOutSettings(): Promise<KioskInOutSettings> {
+	return normalizeKioskInOutSettings((await readRaw()).get(KIOSK_INOUT_SETTING_KEY) ?? null);
 }
 
 /** Hanya untuk test. */

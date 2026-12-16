@@ -51,6 +51,9 @@ export interface KasbonStatus {
 	jumlahAktif: number;
 	sisaAktif: number;
 	bisaAjukanBaru: boolean;
+	/** Minggu tutup buku payroll (konfigurasi kasbon_blackout_minggu) — pengajuan ditolak server. */
+	pengajuanTutup?: boolean;
+	pesanTutup?: string | null;
 }
 
 export interface KasbonApprovalInbox {

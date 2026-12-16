@@ -5,7 +5,7 @@
 // Fase 3, rencana "Penajaman Kiosk Inventory — Cek Lokasi Rak & Qty Barang" (8 Sep 2026).
 
 import { directusServerJson } from '$lib/server/directus';
-import { bersihkanCatatan, fieldTandaOpname, simpanCatatanPlacement } from '$lib/server/kioskOpnameJejak';
+import { aktifkanBilaCutoff, bersihkanCatatan, fieldTandaOpname, muatBatasOpname, simpanCatatanPlacement, sudahDiopname } from '$lib/server/kioskOpnameJejak';
 import { casPatchBody } from '$lib/server/directusCas';
 import { triggerN8nInventoryAlert } from '$lib/server/kioskAlert';
 import { parseStok, formatStok } from '$lib/utils/stokFormat';
@@ -413,6 +413,21 @@ export interface KioskOpnameItem {
 	stok_minimum?: number | null;
 	parent_category?: string | null;
 	lokasi_rak?: KioskOpnameItemLokasi[];
+	/** Penanda hitung fisik: waktu opname terakhir & apakah masuk periode opname aktif (Setelan Inventory). */
+	opname_terakhir?: string | null;
+	sudah_opname?: boolean;
+}
+
+/** Isi penanda "sudah dihitung" pada daftar item opname (1 panggilan setelan, dicache 5 menit). */
+async function tandaiStatusOpname(items: KioskOpnameItem[], rows: any[]): Promise<KioskOpnameItem[]> {
+	const batas = await muatBatasOpname().catch(() => null);
+	const byId = new Map(rows.map((r: any) => [Number(r.id), r.last_opname_at || null]));
+	for (const it of items) {
+		const at = byId.get(Number(it.item_id)) ?? null;
+		it.opname_terakhir = at;
+		it.sudah_opname = sudahDiopname(at, batas);
+	}
+	return items;
 }
 
 /** Pisahkan relasi Directus: enrich daftar item dengan lokasi penempatan rak (gudang_item_placement -> gudang). */
@@ -467,7 +482,7 @@ export async function attachRackLocationsToOpnameItems(items: KioskOpnameItem[])
 /** Ambil rekomendasi item untuk opname saat search box kosong (item aktif / perlu verifikasi berkala). */
 export async function getOpnameRecommendations(limit = 12): Promise<KioskOpnameItem[]> {
 	const rows = await dget<any>(
-		`/items/identitas_barang?fields=id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category&sort=-last_stock_update&limit=${limit}`
+		`/items/identitas_barang?fields=id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category,last_opname_at&sort=-last_stock_update&limit=${limit}`
 	);
 	const items: KioskOpnameItem[] = rows.map((r: any) => ({
 		item_id: r.id,
@@ -478,6 +493,7 @@ export async function getOpnameRecommendations(limit = 12): Promise<KioskOpnameI
 		stok_minimum: parseFloat(r.stok_minimum) || null,
 		parent_category: r.parent_category || null
 	}));
+	await tandaiStatusOpname(items, rows);
 	return attachRackLocationsToOpnameItems(items);
 }
 
@@ -504,7 +520,7 @@ export async function getItemsOnRackForOpname(
 	if (!itemIds.length) return { rack, items: [] };
 
 	const itemRows = await dget<any>(
-		`/items/identitas_barang?filter[id][_in]=${itemIds.join(',')}&fields=id,nama_barang_lengkap,kode_item,satuan,stok_minimum,parent_category&limit=-1`
+		`/items/identitas_barang?filter[id][_in]=${itemIds.join(',')}&fields=id,nama_barang_lengkap,kode_item,satuan,stok_minimum,parent_category,last_opname_at&limit=-1`
 	);
 
 	// File 06 §1.1/B4 — dulu stok_sistem di sini adalah stok GLOBAL (identitas_barang.stok_tersedia),
@@ -523,14 +539,14 @@ export async function getItemsOnRackForOpname(
 		parent_category: r.parent_category || null
 	}));
 
-	await attachRackLocationsToOpnameItems(items);
+	await Promise.all([attachRackLocationsToOpnameItems(items), tandaiStatusOpname(items, itemRows)]);
 	return { rack, items };
 }
 
 /** Cari barang untuk opname: tiap kata wajib cocok (lihat kioskCariBarang). Satu halaman + flag ada_lagi. */
 export async function searchItemsForOpname(q: string, limit = 50, offset = 0): Promise<{ items: KioskOpnameItem[]; ada_lagi: boolean }> {
 	const path = pathCariBarang(q, {
-		fields: 'id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category',
+		fields: 'id,nama_barang_lengkap,kode_item,satuan,stok_tersedia,stok_minimum,parent_category,last_opname_at',
 		limit,
 		offset
 	});
@@ -547,7 +563,8 @@ export async function searchItemsForOpname(q: string, limit = 50, offset = 0): P
 		parent_category: r.parent_category || null
 	}));
 
-	return { items: await attachRackLocationsToOpnameItems(items), ada_lagi };
+	await Promise.all([attachRackLocationsToOpnameItems(items), tandaiStatusOpname(items, rows)]);
+	return { items, ada_lagi };
 }
 
 // ============================================================
@@ -584,6 +601,8 @@ export interface WriteMovementArgs {
 	/** File 06 — rak/zona tempat transaksi ini terjadi. Tanpa ini, saldo per rak
 	 *  (fetchLedgerQtyForGudang) tidak pernah berubah walau stok global sudah berkurang. */
 	gudangId?: number | null;
+	/** Kiosk In-Out Harian — SPK tujuan pemakaian (kode aktivitas dengan kiosk_wajib_spk). */
+	spkId?: number | null;
 }
 
 export interface WriteMovementResult {
@@ -687,7 +706,8 @@ export async function writeStockMovementServer(a: WriteMovementArgs): Promise<Wr
 				reference_id: a.referenceId ?? null,
 				evidence_photo: a.fotoFileId ?? null,
 				scan_method: 'kiosk',
-				gudang_id: a.gudangId ?? null
+				gudang_id: a.gudangId ?? null,
+				spk_id: a.spkId ?? null
 			})
 		}).then((r) => r?.data ?? r);
 	} catch (e) {
@@ -1060,6 +1080,9 @@ export async function adjustOpnameRak(input: {
 	client_txn_id: string;
 	karyawan_id: number;
 	karyawan_nama: string;
+	/** Kiosk In-Out (mode tunggu_approval): selisih menunggu approval inventory, tidak langsung ke stok.
+	 *  Alokasi saldo induk → rak (net-nol di stok global) tetap langsung. Default false = perilaku lama. */
+	wajibApproval?: boolean;
 }): Promise<AdjustRakHasil | { ok: false; error: string; status: number }> {
 	const { gudang_id, placement_id, hitung_fisik: fisik, client_txn_id: txn, karyawan_id, karyawan_nama } = input;
 
@@ -1084,7 +1107,7 @@ export async function adjustOpnameRak(input: {
 		const tx = await dgetStrict<any>(
 			`/items/stock_transactions?filter[gudang_id][_in]=${rakIds.join(',')}&filter[item_id][_eq]=${itemId}` +
 				`&filter[status][_nin]=rejected,pending_approval` +
-				`&filter[_or][0][verification_status][_null]=true&filter[_or][1][verification_status][_neq]=pending` +
+				`&filter[_or][0][verification_status][_null]=true&filter[_or][1][verification_status][_nin]=pending,rejected` +
 				`&fields=gudang_id,previous_stock,new_stock,quantity,category_transaction&limit=-1`
 		);
 		ledgerRak = ledgerRakLain = 0;
@@ -1160,7 +1183,7 @@ export async function adjustOpnameRak(input: {
 			karyawan_nama,
 			rak_id: gudang_id
 		},
-		{ toleransiPct: 100, wajibApproval: false }
+		input.wajibApproval ? { toleransiPct: 0, wajibApproval: true } : { toleransiPct: 100, wajibApproval: false }
 	);
 	if (!hasil.ok) return { ok: false, error: hasil.error, status: hasil.status ?? 502 };
 
@@ -1178,7 +1201,8 @@ export async function adjustOpnameRak(input: {
 			console.warn('[kioskGudang] adjustOpnameRak gagal mencatat last_stock_update (non-fatal)', itemId, e);
 			return null;
 		}),
-		simpanCatatanPlacement(placement_id, input.catatan, karyawan_nama, nowIso)
+		simpanCatatanPlacement(placement_id, input.catatan, karyawan_nama, nowIso),
+		aktifkanBilaCutoff(itemId)
 	]);
 	if (r?.data) stokBaru = parseStok(r.data.stok_tersedia);
 

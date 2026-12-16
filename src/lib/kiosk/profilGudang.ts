@@ -17,7 +17,8 @@ export type MenuGudangKey =
 	| 'konsumsi'
 	| 'fg-terima'
 	| 'muat-sj'
-	| 'transfer';
+	| 'transfer'
+	| 'inout';
 
 export const PROFIL_LABEL: Record<ProfilKiosk, string> = {
 	rm: 'Raw Material',
@@ -25,15 +26,15 @@ export const PROFIL_LABEL: Record<ProfilKiosk, string> = {
 	central: 'Central'
 };
 
-/** Menu Gudang per profil. Transfer antar gudang tersedia di semua profil. */
+/** Menu Gudang per profil. Transfer antar gudang & In-Out harian tersedia di semua profil. */
 export const MENU_PER_PROFIL: Record<ProfilKiosk, MenuGudangKey[]> = {
-	rm: ['cek-stok', 'peta', 'persiapan', 'konsumsi', 'opname', 'transfer'],
-	fg: ['cek-stok', 'peta', 'antrian', 'fg-terima', 'muat-sj', 'opname', 'transfer'],
-	central: ['cek-stok', 'peta', 'antrian', 'persiapan', 'opname', 'transfer']
+	rm: ['cek-stok', 'peta', 'persiapan', 'konsumsi', 'opname', 'transfer', 'inout'],
+	fg: ['cek-stok', 'peta', 'antrian', 'fg-terima', 'muat-sj', 'opname', 'transfer', 'inout'],
+	central: ['cek-stok', 'peta', 'antrian', 'persiapan', 'opname', 'transfer', 'inout']
 };
 
 export const SEMUA_MENU: MenuGudangKey[] = [
-	'cek-stok', 'peta', 'antrian', 'persiapan', 'opname', 'konsumsi', 'fg-terima', 'muat-sj', 'transfer'
+	'cek-stok', 'peta', 'antrian', 'persiapan', 'opname', 'konsumsi', 'fg-terima', 'muat-sj', 'transfer', 'inout'
 ];
 
 export function isProfil(v: unknown): v is ProfilKiosk {

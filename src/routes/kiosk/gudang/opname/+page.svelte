@@ -58,6 +58,9 @@
 		stok_minimum?: number | null;
 		parent_category?: string | null;
 		lokasi_rak?: LokasiRak[];
+		/** Penanda hitung fisik dalam periode opname aktif (Setelan Inventory). */
+		opname_terakhir?: string | null;
+		sudah_opname?: boolean;
 	}
 
 	interface GateInfo {
@@ -453,6 +456,7 @@
 						<div class="item-info">
 							<div class="item-nama">{it.nama_barang}</div>
 							<div class="item-meta">
+								{#if it.sudah_opname}<span class="opn-pill" title={`Sudah dihitung fisik ${it.opname_terakhir ? new Date(String(it.opname_terakhir).match(/Z|[+-]\d\d:?\d\d$/) ? it.opname_terakhir : it.opname_terakhir + 'Z').toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : ''}`}>✓ Sudah dihitung {it.opname_terakhir ? new Date(String(it.opname_terakhir).match(/Z|[+-]\d\d:?\d\d$/) ? it.opname_terakhir : it.opname_terakhir + 'Z').toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) : ''}</span>{/if}
 								{#if it.kode_item}<span class="code-pill">{it.kode_item}</span>{/if}
 								{#if it.parent_category}<span class="cat-pill">{it.parent_category}</span>{/if}
 								{#if it.lokasi_rak && it.lokasi_rak.length > 0}
@@ -507,6 +511,7 @@
 								<div class="item-info">
 									<div class="item-nama">{it.nama_barang}</div>
 									<div class="item-meta">
+										{#if it.sudah_opname}<span class="opn-pill" title={`Sudah dihitung fisik ${it.opname_terakhir ? new Date(String(it.opname_terakhir).match(/Z|[+-]\d\d:?\d\d$/) ? it.opname_terakhir : it.opname_terakhir + 'Z').toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : ''}`}>✓ Sudah dihitung {it.opname_terakhir ? new Date(String(it.opname_terakhir).match(/Z|[+-]\d\d:?\d\d$/) ? it.opname_terakhir : it.opname_terakhir + 'Z').toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) : ''}</span>{/if}
 										{#if it.kode_item}<span class="code-pill">{it.kode_item}</span>{/if}
 										{#if it.parent_category}<span class="cat-pill">{it.parent_category}</span>{/if}
 										{#if it.lokasi_rak && it.lokasi_rak.length > 0}
@@ -1007,6 +1012,18 @@
 		min-width: 0;
 	}
 
+	.opn-pill {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px 8px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 700;
+		background: #ecfdf5;
+		color: #047857;
+		border: 1px solid #a7f3d0;
+		white-space: nowrap;
+	}
 	.item-nama {
 		font-size: 0.95rem;
 		font-weight: 700;

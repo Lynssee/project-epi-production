@@ -16,6 +16,7 @@ import { getSjManualConfig, canSubmitSjManual, submitSjManual } from '$lib/serve
 import type { SjManualItemInput } from '$lib/server/sjManualSubmit';
 import { checkCreateBlockedByTunggakan } from '$lib/server/sjTunggakanServer';
 import { SJ_MANUAL_TYPE, toLegacyHeader } from '$lib/server/sjManualFields';
+import { denganBarangAktif } from '$lib/barangAktif';
 
 async function resolveKaryawan(user: { localId: string; email: string }) {
 	const byUid = await getKaryawanByFirebaseUid(user.localId).catch(() => null);
@@ -67,7 +68,7 @@ export const GET: RequestHandler = async (event) => {
 	if (searchQ != null) {
 		const q = searchQ.trim();
 		if (q.length < 2) return json({ data: [] });
-		const filter = encodeURIComponent(JSON.stringify({ nama_barang_lengkap: { _icontains: q } }));
+		const filter = encodeURIComponent(JSON.stringify(denganBarangAktif({ nama_barang_lengkap: { _icontains: q } }))); // F6
 		const res = await directusServerJson<{ data: any[] }>(
 			`/items/identitas_barang?filter=${filter}&fields=id,nama_barang_lengkap,satuan,stok_tersedia&limit=20`
 		);

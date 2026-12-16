@@ -1,5 +1,6 @@
 import directus, { handleDirectusError } from './directus';
 import { readItems, readItem, createItem, updateItem, uploadFiles } from '@directus/sdk';
+import { denganBukanMerged } from '$lib/barangAktif';
 
 // DRAFT — nilai category_transaction & field source/client_txn_id belum final,
 // perlu dikoordinasikan dengan tim admin :9391 (lihat Fase 0 di rencana implementasi).
@@ -254,7 +255,8 @@ export async function getItemsForPicker(search?: string): Promise<StockItemOptio
 		const q = (search || '').trim();
 		const result = await directus.request(
 			readItems('identitas_barang', {
-				filter: q ? { nama_barang_lengkap: { _icontains: q } } : {},
+				// F6: barang merged disembunyikan; barang nonaktif TETAP tampil (opname/masuk mengaktifkannya lagi).
+				filter: denganBukanMerged(q ? { nama_barang_lengkap: { _icontains: q } } : null) as any,
 				fields: ['id', 'nama_barang_lengkap', 'satuan', 'stok_tersedia', 'kode_item'],
 				sort: ['nama_barang_lengkap'],
 				limit: 50
@@ -278,14 +280,14 @@ export async function findItemByCode(code: string): Promise<StockItemOption | nu
 	try {
 		const result = await directus.request(
 			readItems('identitas_barang', {
-				filter: {
+				filter: denganBukanMerged({
 					_or: [
 						{ kode_item: { _icontains: term } },
 						{ kode_singkat_item: { _icontains: term } },
 						{ barcode_vendor: { _icontains: term } },
 						{ id_equipment: { _icontains: term } }
 					]
-				},
+				}) as any,
 				fields: ['id', 'nama_barang_lengkap', 'satuan', 'stok_tersedia', 'kode_item', 'kode_singkat_item', 'barcode_vendor', 'id_equipment'],
 				limit: 5
 			})
