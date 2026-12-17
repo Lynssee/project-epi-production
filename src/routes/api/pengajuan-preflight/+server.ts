@@ -32,6 +32,7 @@ export async function POST(event: RequestEvent) {
 	// supaya jauh lebih cepat dan tidak mentok timeout 10 detik; evaluasi pasca-simpan (dengan pengajuan_id) tetap 'full'.
 	const payloadToValidate = {
 		...body,
+		dry_run: true,
 		eval_scope: body.eval_scope || (body.pengajuan_id ? 'full' : 'blocking_only')
 	};
 

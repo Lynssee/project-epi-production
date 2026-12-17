@@ -16,6 +16,7 @@ import { directusServerJson, directusServerJsonCached } from './directus';
 import { createApprovalRequest } from './approvalSubmit';
 import { createMasterPengajuanEntry } from './masterPengajuanSubmit';
 import { evaluateFieldPLGatesWithDisiplin } from './gates/plDisiplinFieldGates';
+import { isGateV2PlEnabled, evaluateGateV2Remote, formatGateV2BlockDetail } from './gates/gateV2Client';
 import { recordFieldGateOverride } from './gates/plFieldOverride';
 import { notifyFieldAnomaly } from './gates/plFieldAnomalyNotify';
 import { formatPlTitle, resolveProjectTitleParts } from './approvalTitle';
@@ -100,6 +101,10 @@ export interface SubmitPackingListInput {
 	alasanKeyakinan?: { kategori: string; catatan: string } | null;
 	/** Tahap 2: kunci batch idempotency per sesi submit dari klien (kolom project_budgets.submit_batch_key). */
 	submitBatchKey?: string | null;
+	/** Header Authorization Firebase pengguna untuk diteruskan ke server otoritas Gate v2 ERP. */
+	authHeader?: string | null;
+	/** Alasan override tertulis (>= 20 karakter) bila gate bermode override_mode='reason'. */
+	overrideReason?: string | null;
 }
 
 const ACTIVE_PL_STATUSES = new Set(['pending_approval', 'requested', 'queued', 'notified', 'approved', 'partial']);
@@ -131,7 +136,9 @@ export async function submitPackingListRequest({
 	overrideAllowed = false,
 	firebaseUid,
 	alasanKeyakinan = null,
-	submitBatchKey = null
+	submitBatchKey = null,
+	authHeader = null,
+	overrideReason = null
 }: SubmitPackingListInput) {
 	if (!requesterId) throw new Error('requesterId wajib diisi');
 	const cleanItems = (items || []).filter((it) => it?.id && num(it.qty) > 0);
@@ -154,7 +161,9 @@ export async function submitPackingListRequest({
 		overrideAllowed,
 		firebaseUid,
 		alasanKeyakinan,
-		batchKey
+		batchKey,
+		authHeader,
+		overrideReason
 	}).finally(() => {
 		if (inFlightSubmitByKey.get(lockKey) === run) inFlightSubmitByKey.delete(lockKey);
 	});
@@ -169,7 +178,9 @@ async function executeSubmitPackingList({
 	overrideAllowed,
 	firebaseUid,
 	alasanKeyakinan,
-	batchKey
+	batchKey,
+	authHeader,
+	overrideReason
 }: {
 	requesterId: number;
 	departmentKey?: string | null;
@@ -178,6 +189,8 @@ async function executeSubmitPackingList({
 	firebaseUid?: string;
 	alasanKeyakinan: { kategori: string; catatan: string } | null;
 	batchKey: string | null;
+	authHeader: string | null;
+	overrideReason: string | null;
 }) {
 	const ids = cleanItems.map((it) => it.id);
 	const rowsRes: any = await directusServerJson(
@@ -230,21 +243,46 @@ async function executeSubmitPackingList({
 				is_manpower: r.is_manpower === true || r.is_manpower === 1 || r.is_manpower === '1'
 			};
 		});
-		const gateRes = await evaluateFieldPLGatesWithDisiplin(gateRows, directusServerJson, { overrideAllowed });
-		if (gateRes.blocking.length) {
-			const detail = gateRes.gates
-				.filter((g) => g.status === 'failed' && g.severity === 'WAJIB')
-				.map((g) => `• ${g.label}: ${g.message}`)
-				.join('\n');
-			throw new Error(`Pengajuan packing list belum bisa dikirim:\n${detail}`);
-		}
-		if (gateRes.overridden.length && firebaseUid) {
-			void recordFieldGateOverride({
-				firebaseUid,
-				failedGates: gateRes.overridden,
-				context: 'field_submit',
-				sourceId: cleanItems[0].id
-			});
+		if (isGateV2PlEnabled() && authHeader) {
+			const distinctProjectIds = [...new Set(gateRows.map((g) => g.project_id).filter((id) => id != null))];
+			const targets = distinctProjectIds.length > 0 ? distinctProjectIds : [null];
+			const evals = await Promise.all(
+				targets.map((pid) =>
+					evaluateGateV2Remote('pl.submit', {
+						payload: {
+							project_id: pid,
+							items: pid != null ? gateRows.filter((g) => g.project_id === pid) : gateRows
+						},
+						authHeader,
+						overrideReason: overrideReason || null,
+						dryRun: false
+					})
+				)
+			);
+			const failed = evals.filter((r) => !r.ok);
+			if (failed.length > 0) {
+				const detail = failed.map(formatGateV2BlockDetail).join('\n');
+				const err: any = new Error(`Pengajuan packing list belum bisa dikirim:\n${detail}`);
+				err.status = 422;
+				throw err;
+			}
+		} else {
+			const gateRes = await evaluateFieldPLGatesWithDisiplin(gateRows, directusServerJson, { overrideAllowed });
+			if (gateRes.blocking.length) {
+				const detail = gateRes.gates
+					.filter((g) => g.status === 'failed' && g.severity === 'WAJIB')
+					.map((g) => `• ${g.label}: ${g.message}`)
+					.join('\n');
+				throw new Error(`Pengajuan packing list belum bisa dikirim:\n${detail}`);
+			}
+			if (gateRes.overridden.length && firebaseUid) {
+				void recordFieldGateOverride({
+					firebaseUid,
+					failedGates: gateRes.overridden,
+					context: 'field_submit',
+					sourceId: cleanItems[0].id
+				});
+			}
 		}
 		// Early warning n8n bila qty ekstrem (best-effort, dedupe; biaya API nol bila webhook belum diset) — tidak menahan pengajuan.
 		void notifyFieldAnomaly(gateRows, directusServerJson, { source: 'field_submit', sourceId: cleanItems[0].id });

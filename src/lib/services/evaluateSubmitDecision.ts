@@ -37,6 +37,9 @@ export interface EvaluatedGate {
 	mode?: string;
 	/** Tahap blokir dari Kalibrasi Gate (Phased Gate Enforcement): HRD/Finance/dst. = bukan tugas pemohon saat submit. */
 	target_stage?: string | null;
+	/** Properti Gate v2: sumber kebenaran jalur override tanpa hardcode daftar gate_key. */
+	override_mode?: 'none' | 'reason' | 'permission';
+	override_permission?: string | null;
 }
 
 export interface SubmitDecisionActorPerms {
@@ -87,7 +90,7 @@ export function evaluateSubmitDecision(
 			warnings.push(g);
 			continue;
 		}
-		if (OVERRIDE_BY_GM.has(g.gate_key)) {
+		if (OVERRIDE_BY_GM.has(g.gate_key) || g.override_mode === 'permission') {
 			if (actorPerms.canOverrideProjectData) {
 				warnings.push(g); // GM berwenang — bukan penghalang untuk actor ini
 			} else {
@@ -95,7 +98,7 @@ export function evaluateSubmitDecision(
 			}
 			continue;
 		}
-		if (OVERRIDE_BY_REASON.has(g.gate_key)) {
+		if (OVERRIDE_BY_REASON.has(g.gate_key) || g.override_mode === 'reason') {
 			overridable.push(g); // pemanggil mengecek alasan pengecualian secara terpisah
 			continue;
 		}
@@ -107,7 +110,7 @@ export function evaluateSubmitDecision(
 		overridable,
 		warnings,
 		blocked: blocking.length > 0 || overridable.length > 0,
-		blockedForActor: [...blocking, ...overridable.filter((g) => OVERRIDE_BY_GM.has(g.gate_key))]
+		blockedForActor: [...blocking, ...overridable.filter((g) => OVERRIDE_BY_GM.has(g.gate_key) || g.override_mode === 'permission')]
 	};
 }
 
@@ -121,7 +124,7 @@ export const PERNYATAAN_GATES = ['G10_HARIAN', 'G_MOM_BRIEFING'];
 export const PERNYATAAN_MIN_LEN = 20;
 
 export function gatesNeedingPernyataan(gates: EvaluatedGate[] | null | undefined): EvaluatedGate[] {
-	return (gates || []).filter((g) => PERNYATAAN_GATES.includes(g.gate_key) && g.status === 'failed' && g.mode === 'soft');
+	return (gates || []).filter((g) => (PERNYATAAN_GATES.includes(g.gate_key) || g.override_mode === 'reason') && g.status === 'failed' && g.mode === 'soft');
 }
 
 export function hasValidPernyataan(text: unknown): boolean {

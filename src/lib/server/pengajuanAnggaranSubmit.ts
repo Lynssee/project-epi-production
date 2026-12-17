@@ -67,6 +67,7 @@ export type SubmitPaResult =
 			ok: false;
 			httpStatus: 400 | 403 | 422 | 500 | 503;
 			blocked?: boolean;
+			needs_reason?: boolean;
 			retryable?: boolean;
 			message: string;
 			gates?: any[];
@@ -178,13 +179,29 @@ async function executeSubmitPa(
 	const lampiranCount =
 		(Array.isArray(formData.lampiran_file_ids) ? formData.lampiran_file_ids.length : 0) +
 		(formData.lampiran_file_id ? 1 : 0);
+	const overrideReason =
+		formData.gate_override_reason ||
+		formData.overrideReason ||
+		formData.override_reason ||
+		formData.lampiran_exception_note ||
+		(typeof formData.dynamic_fields?._gate_pernyataan === 'string'
+			? formData.dynamic_fields._gate_pernyataan
+			: formData.dynamic_fields?._gate_pernyataan?.teks) ||
+		null;
 	const validatePayload = {
 		department_id: formData.department_id || null,
 		project_id: formData.project_id || null,
+		workshop_id: formData.workshop_id || null,
+		budget_axis: formData.budget_axis || null,
+		mode_dana: formData.mode_dana || null,
+		work_order_id: formData.work_order_id || null,
+		petty_cash_fund_id: formData.petty_cash_fund_id || null,
 		kategori: formData.kategori || 'operasional',
 		kategori_belanja: formData.kategori_belanja || null,
 		dynamic_fields: formData.dynamic_fields || null,
-		pr_id: formData.dynamic_fields?.pr_id || null,
+		pr_id: formData.pr_id || formData.dynamic_fields?.pr_id || null,
+		override_reason: overrideReason,
+		dry_run: false,
 		items: items.map((it) => ({
 			deskripsi: it.deskripsi || '',
 			kategori_item: it.kategori_item || 'lain_lain',
@@ -234,6 +251,32 @@ async function executeSubmitPa(
 	const gates: any[] = valRes.data.gates;
 	const preflightPayload = { available: true, ...valRes.data };
 
+	// Jalur Gate v2: server ERP sudah menegakkan override_mode (none/reason/permission) & menulis gate_audit_log.
+	if (valRes.data.engine === 'gate_v2') {
+		const v2Blocked = Array.isArray(valRes.data.v2_blocked) ? valRes.data.v2_blocked : [];
+		const v2NeedsReason = Array.isArray(valRes.data.v2_needs_reason) ? valRes.data.v2_needs_reason : [];
+		if (v2Blocked.length > 0) {
+			return {
+				ok: false,
+				httpStatus: 422,
+				blocked: true,
+				message: `Pengajuan tidak bisa dikirim: ${v2Blocked.map((g: any) => g.message || g.rule_key).join('; ')}`,
+				gates,
+				preflight: preflightPayload
+			};
+		}
+		if (v2NeedsReason.length > 0) {
+			return {
+				ok: false,
+				httpStatus: 422,
+				blocked: true,
+				needs_reason: true,
+				message: `Pengajuan memerlukan alasan tertulis (minimal 20 karakter): ${v2NeedsReason.map((g: any) => g.message || g.rule_key).join('; ')}`,
+				gates,
+				preflight: preflightPayload
+			};
+		}
+	} else {
 	// 1. Cek Gate Feedback Manajerial (G_MGR_FEEDBACK_LOCK) di server
 	const feedbackLock = gates.find(
 		(g) => g.gate_key === 'G_MGR_FEEDBACK_LOCK' && g.status === 'failed' && (g.mode === 'hard' || g.severity === 'WAJIB')
@@ -274,6 +317,7 @@ async function executeSubmitPa(
 			gates,
 			preflight: preflightPayload
 		};
+	}
 	}
 
 	// Catat override GM bila ada gate G9/G10/G11 yang diloloskan oleh izin GM (best-effort di server)

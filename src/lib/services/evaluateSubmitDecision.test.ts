@@ -150,3 +150,27 @@ test('hasValidPernyataan: minimal 20 karakter setelah trim', () => {
 	assert.equal(hasValidPernyataan('a'.repeat(20)), true);
 	assert.equal(hasValidPernyataan(undefined), false);
 });
+
+test('Gate v2: override_mode reason & permission dikenali tanpa hardcode daftar gate_key', () => {
+	const rUser = evaluateSubmitDecision(
+		[
+			gate({ gate_key: 'G_CUSTOM_REASON', override_mode: 'reason', mode: 'soft' }),
+			gate({ gate_key: 'G_CUSTOM_PERM', override_mode: 'permission', mode: 'hard' })
+		],
+		{ canOverrideProjectData: false }
+	);
+	assert.deepEqual(rUser.overridable.map((g) => g.gate_key), ['G_CUSTOM_REASON', 'G_CUSTOM_PERM']);
+	assert.deepEqual(rUser.blockedForActor.map((g) => g.gate_key), ['G_CUSTOM_PERM']);
+
+	const rGm = evaluateSubmitDecision(
+		[gate({ gate_key: 'G_CUSTOM_PERM', override_mode: 'permission', mode: 'hard' })],
+		{ canOverrideProjectData: true }
+	);
+	assert.deepEqual(rGm.blockedForActor, []);
+	assert.equal(rGm.warnings.length, 1);
+
+	const need = gatesNeedingPernyataan([
+		gate({ gate_key: 'G_PA_LAMPIRAN_BUKTI', mode: 'soft', override_mode: 'reason' })
+	]);
+	assert.deepEqual(need.map((g) => g.gate_key), ['G_PA_LAMPIRAN_BUKTI']);
+});

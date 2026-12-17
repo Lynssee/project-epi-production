@@ -14,6 +14,7 @@ import { directusServerJson, directusServerJsonCached } from './directus';
 import { createApprovalRequest } from './approvalSubmit';
 import { createMasterPengajuanEntry } from './masterPengajuanSubmit';
 import { evaluateFieldPLGatesWithDisiplin } from './gates/plDisiplinFieldGates';
+import { isGateV2PlEnabled, evaluateGateV2Remote, formatGateV2BlockDetail } from './gates/gateV2Client';
 import { loadTemplateFlags } from './gates/plFieldGates';
 import { recordFieldGateOverride } from './gates/plFieldOverride';
 import { notifyFieldAnomaly } from './gates/plFieldAnomalyNotify';
@@ -76,6 +77,10 @@ export interface CreatePackingItemsInput {
 	alasanKeyakinan?: { kategori: string; catatan: string } | null;
 	/** Tahap 2: kunci batch idempotency per sesi submit dari klien (kolom project_budgets.submit_batch_key). */
 	submitBatchKey?: string | null;
+	/** Header Authorization Firebase pengguna untuk diteruskan ke server otoritas Gate v2 ERP. */
+	authHeader?: string | null;
+	/** Alasan override tertulis (>= 20 karakter) bila gate bermode override_mode='reason'. */
+	overrideReason?: string | null;
 }
 
 const MAX_BATCH_KEY_LEN = 64;
@@ -120,7 +125,9 @@ export async function createPackingItemsRequest({
 	overrideAllowed = false,
 	firebaseUid,
 	alasanKeyakinan = null,
-	submitBatchKey = null
+	submitBatchKey = null,
+	authHeader = null,
+	overrideReason = null
 }: CreatePackingItemsInput) {
 	if (!projectId) throw new Error('projectId wajib diisi');
 	if (!requesterId) throw new Error('requesterId wajib diisi');
@@ -168,7 +175,9 @@ export async function createPackingItemsRequest({
 		firebaseUid,
 		alasanKeyakinan,
 		batchKey,
-		fingerprint
+		fingerprint,
+		authHeader,
+		overrideReason
 	}).finally(() => {
 		if (inFlightCreateByKey.get(lockKey) === run) inFlightCreateByKey.delete(lockKey);
 	});
@@ -187,7 +196,9 @@ async function executeCreatePackingItems({
 	firebaseUid,
 	alasanKeyakinan,
 	batchKey,
-	fingerprint
+	fingerprint,
+	authHeader,
+	overrideReason
 }: {
 	projectId: number;
 	requesterId: number;
@@ -200,6 +211,8 @@ async function executeCreatePackingItems({
 	alasanKeyakinan: { kategori: string; catatan: string } | null;
 	batchKey: string | null;
 	fingerprint: string;
+	authHeader: string | null;
+	overrideReason: string | null;
 }) {
 	// Lapis 2: cek eksistensi submit_batch_key di Directus (tahan restart / multi-worker)
 	if (batchKey) {
@@ -238,13 +251,28 @@ async function executeCreatePackingItems({
 		is_manpower: it.is_manpower,
 		usul_baru: !!it.usul_baru && !it.identitas_barang_id
 	}));
-	const gateRes = await evaluateFieldPLGatesWithDisiplin(gateRows, directusServerJson, { overrideAllowed });
-	if (gateRes.blocking.length) {
-		const detail = gateRes.gates
-			.filter((g) => g.status === 'failed' && g.severity === 'WAJIB')
-			.map((g) => `• ${g.label}: ${g.message}`)
-			.join('\n');
-		throw new Error(`${GATE_BLOCKED_PREFIX}\n${detail}`);
+	let gateRes: any = { blocking: [], overridden: [], gates: [] };
+	if (isGateV2PlEnabled() && authHeader) {
+		const v2 = await evaluateGateV2Remote('pl.submit', {
+			payload: { project_id: projectId, items: gateRows },
+			authHeader,
+			overrideReason: overrideReason || null,
+			dryRun: false
+		});
+		if (!v2.ok) {
+			const err: any = new Error(`${GATE_BLOCKED_PREFIX}\n${formatGateV2BlockDetail(v2)}`);
+			err.status = 422;
+			throw err;
+		}
+	} else {
+		gateRes = await evaluateFieldPLGatesWithDisiplin(gateRows, directusServerJson, { overrideAllowed });
+		if (gateRes.blocking.length) {
+			const detail = gateRes.gates
+				.filter((g: any) => g.status === 'failed' && g.severity === 'WAJIB')
+				.map((g: any) => `• ${g.label}: ${g.message}`)
+				.join('\n');
+			throw new Error(`${GATE_BLOCKED_PREFIX}\n${detail}`);
+		}
 	}
 	// Early warning n8n bila qty ekstrem (best-effort, dedupe; biaya API nol bila webhook belum diset) — tidak menahan pengajuan.
 	void notifyFieldAnomaly(gateRows, directusServerJson, { source: 'field_create_items' });

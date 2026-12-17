@@ -3,6 +3,7 @@ import { readItems, readItem, updateItem, createItem, aggregate } from '@directu
 import { getIdToken } from './secureDirectus';
 import { uploadEvidencePhoto } from './stockLapangan';
 import { loadProjectSettings, getProjectSetting } from './projectSettings';
+import { denganBarangAktif } from '$lib/barangAktif';
 
 // F0 (Audit & Hardening Gate v2, Path A, 30 Agu 2026): pembuatan item baru / dari
 // template kini lewat /api/packing-list/create-items (server) supaya gerbang gate PL
@@ -331,9 +332,7 @@ export async function searchMasterCatalog(query: string): Promise<MasterCatalogI
 	try {
 		const result = (await directus.request(
 			readItems('identitas_barang', {
-				filter: {
-					nama_barang_lengkap: { _icontains: q }
-				},
+				filter: denganBarangAktif({ nama_barang_lengkap: { _icontains: q } }) as any,
 				fields: ['id', 'nama_barang_lengkap', 'kode_item', 'satuan', 'stok_tersedia'],
 				limit: 10
 			})
@@ -739,7 +738,7 @@ export async function searchIdentitasBarang(query: string, limit = 20): Promise<
 		const q = query.trim();
 		const result = await directus.request(
 			readItems('identitas_barang', {
-				filter: q ? { nama_barang_lengkap: { _icontains: q } } : {},
+				filter: denganBarangAktif(q ? { nama_barang_lengkap: { _icontains: q } } : null) as any,
 				fields: ['id', 'nama_barang_lengkap', 'satuan', 'stok_tersedia'],
 				sort: ['nama_barang_lengkap'],
 				limit

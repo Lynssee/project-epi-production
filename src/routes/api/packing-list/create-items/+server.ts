@@ -39,11 +39,14 @@ export async function POST(event: RequestEvent) {
 			overrideAllowed,
 			firebaseUid: fbUser.localId,
 			alasanKeyakinan: sanitizeAlasanInput(body?.alasan_keyakinan),
-			submitBatchKey: body?.submit_batch_key || null
+			submitBatchKey: body?.submit_batch_key || null,
+			authHeader: event.request.headers.get('authorization') || null,
+			overrideReason: body?.override_reason || null
 		});
 		return json({ success: true, data: result });
 	} catch (e: any) {
-		throw error(400, e?.message || 'Gagal membuat item packing list');
+		const status = Number(e?.status) >= 400 && Number(e?.status) < 600 ? Number(e.status) : 400;
+		throw error(status, e?.message || 'Gagal membuat item packing list');
 	}
 }
 
