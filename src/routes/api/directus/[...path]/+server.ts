@@ -33,6 +33,7 @@ import { coalesced, coalescedRefCached, dropInflight, isProxyRefCacheCollection 
 import { canViewHseSensitiveFields, stripHseIncidentSensitiveFields } from '$lib/server/hse/hseGuard';
 import { isPettyCashWriteBlocked, isPettyCashReadBlocked, PETTY_CASH_PROXY_BLOCK_MESSAGE } from '$lib/shared/pettyCashRules';
 import { isCultureProxyBlocked, CULTURE_PROXY_BLOCK_MESSAGE, isProxyPathHardDenied, PROXY_HARD_DENY_MESSAGE } from '$lib/shared/cultureProxyRules';
+import { isGateV2CoreEnabled, evaluateGateV2Remote, formatGateV2BlockDetail } from '$lib/server/gates/gateV2Client';
 import { resolveFieldProjectScope, withScopeFilter, projectIdInCondition } from '$lib/server/fieldProjectScope';
 import {
 	resolvePengajuanAnggaranScope,
@@ -390,8 +391,49 @@ async function handle(event: RequestEvent): Promise<Response> {
 			body = buf.byteLength ? Buffer.from(buf) : undefined;
 		}
 
-		// Gate Q2 -- lihat catatan di isQ2Enabled()/evaluateQ2() di atas.
-		if (method === 'PATCH' && path.startsWith('items/kalkulator_penawaran/') && body && contentType?.includes('application/json')) {
+		const coreV2 = isGateV2CoreEnabled();
+
+		// Fase 4 Gate v2: penugasan manpower baru (`spk.create` — G_SPK_NO_BLACKLIST) didelegasikan ke ERP.
+		if (coreV2 && method === 'POST' && (path === 'items/manpower_assignment' || path === 'items/manpower_assignment/') && body && contentType?.includes('application/json')) {
+			const authHeader = event.request.headers.get('authorization') || '';
+			if (authHeader) {
+				let rows: any[] | null = null;
+				try {
+					const parsed = JSON.parse(body.toString('utf-8'));
+					rows = Array.isArray(parsed) ? parsed : [parsed];
+				} catch {
+					rows = null;
+				}
+				if (rows) {
+					const overrideReason = event.request.headers.get('x-gate-override-reason') || null;
+					for (const row of rows) {
+						try {
+							const v2 = await evaluateGateV2Remote('spk.create', {
+								payload: { ...(row && typeof row === 'object' ? row : {}), _collection: 'manpower_assignment', _method: 'POST' },
+								authHeader,
+								overrideReason,
+								dryRun: false
+							});
+							if (!v2.ok) {
+								const first = v2.blocked[0] || v2.needsReason[0];
+								return new Response(
+									JSON.stringify({ error: 'GATE_BLOCKED', gate: first?.rule_key || 'G_SPK_NO_BLACKLIST', reason: formatGateV2BlockDetail(v2) }),
+									{ status: 422, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+								);
+							}
+						} catch (gateErr: any) {
+							return new Response(
+								JSON.stringify({ error: 'GATE_UNAVAILABLE', message: gateErr?.message || 'Tidak dapat menghubungi pemeriksa gate SPK manpower.' }),
+								{ status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+							);
+						}
+					}
+				}
+			}
+		}
+
+		// Gate Q2 -- dilewati saat Gate v2 aktif (Q2 tidak aktif di app_settings & di luar 35 gate inti).
+		if (!coreV2 && method === 'PATCH' && path.startsWith('items/kalkulator_penawaran/') && body && contentType?.includes('application/json')) {
 			if (await isQ2Enabled()) {
 				try {
 					const parsed = JSON.parse(body.toString('utf-8'));
@@ -481,9 +523,8 @@ async function handle(event: RequestEvent): Promise<Response> {
 			}
 		}
 
-		// Gate G_REK_UBAH -- lihat catatan di evaluateRekeningUbahLapangan() di atas.
-		// SELALU shadow, tidak pernah blokir -- tidak menahan request, hanya mencatat.
-		if (method === 'PATCH' && path.startsWith('items/pengajuan_anggaran/') && body && contentType?.includes('application/json')) {
+		// Gate G_REK_UBAH -- shadow legacy, dilewati saat Gate v2 aktif agar 0 spam audit.
+		if (!coreV2 && method === 'PATCH' && path.startsWith('items/pengajuan_anggaran/') && body && contentType?.includes('application/json')) {
 			const recordId = path.split('/')[2] || '';
 			try {
 				const parsed = JSON.parse(body.toString('utf-8'));

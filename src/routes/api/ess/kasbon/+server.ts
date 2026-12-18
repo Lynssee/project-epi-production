@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import { authenticateEss } from '$lib/server/ess/attendanceGuard';
 import { directusServerJson } from '$lib/server/directus';
 import { assertKasbonEligible } from '$lib/server/ess/kasbon';
+import { isGateV2CoreEnabled, evaluateGateV2Remote, formatGateV2BlockDetail } from '$lib/server/gates/gateV2Client';
 import { mirrorSubmitApprovalRequest } from '$lib/server/approvalMirror';
 import { createMasterPengajuanEntry } from '$lib/server/masterPengajuanSubmit';
 
@@ -18,9 +19,32 @@ export const POST: RequestHandler = async (event) => {
 	if (!Number.isFinite(tenor) || tenor <= 0) throw error(400, 'Tenor tidak valid.');
 	if (!keterangan) throw error(400, 'Alasan pengajuan wajib diisi.');
 
-	// Validasi server (S2) — bukan hanya UI: plafon, tenor maks, maks 1 kasbon aktif.
-	const eligible = await assertKasbonEligible(karyawan.id, nominal, tenor);
-	if (!eligible.ok) throw error(400, eligible.message);
+	// Validasi server (S2): Fase 4 delegasikan ke otoritas Gate v2 ERP (`kasbon.submit`);
+	// set GATE_V2_CORE_MODE=off untuk rollback instan ke assertKasbonEligible legacy.
+	const authHeader = event.request.headers.get('authorization') || '';
+	if (isGateV2CoreEnabled() && authHeader) {
+		try {
+			const v2 = await evaluateGateV2Remote('kasbon.submit', {
+				payload: {
+					_collection: 'kasbon',
+					karyawan_id: karyawan.id,
+					nominal,
+					tenor,
+					tanggal_pengajuan: new Date().toISOString()
+				},
+				authHeader,
+				overrideReason: body?.overrideReason ? String(body.overrideReason) : null,
+				dryRun: false
+			});
+			if (!v2.ok) throw error(400, formatGateV2BlockDetail(v2));
+		} catch (e: any) {
+			if (typeof e?.status === 'number' && e.status === 400) throw e;
+			throw error(503, e?.message || 'Tidak dapat menghubungi pemeriksa gate kasbon.');
+		}
+	} else {
+		const eligible = await assertKasbonEligible(karyawan.id, nominal, tenor);
+		if (!eligible.ok) throw error(400, eligible.message);
+	}
 
 	const payload = {
 		karyawan_id: karyawan.id,

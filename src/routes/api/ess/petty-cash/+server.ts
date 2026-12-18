@@ -15,6 +15,7 @@ import { evaluateEmployeeLpj } from '$lib/shared/pettyCashLpjGate';
 import { canUseFund, resolveImprestProject } from '$lib/shared/pettyCashRules';
 import { balanceLevel } from '$lib/shared/pettyCashUx';
 import { readGateConfig, logLpjGateDecision, readPettyCashSetting } from '$lib/server/ess/pettyCashLpjSettings';
+import { isGateV2CoreEnabled, evaluateGateV2Remote, formatGateV2BlockDetail } from '$lib/server/gates/gateV2Client';
 import { reconcilePcrApproval } from '$lib/server/ess/pettyCashApprovalSync';
 import { todayJakarta } from '$lib/server/ess/time';
 import {
@@ -197,26 +198,41 @@ export const POST: RequestHandler = async (event) => {
 		}
 	}
 
-	// PC3-16 — G_PC_EMP_LPJ (kembar admin): pemohon dengan LPJ uang muka menunggak tak boleh mengajukan uang muka BARU.
-	// Dicek SEBELUM upload foto (hemat kuota). Reimburse tidak dicek. shadow/soft: dicatat & lanjut; hard: 422.
+	// PC3-16 — G_PC_EMP_LPJ: Fase 4 delegasikan ke Gate v2 ERP (`petty_cash.spend`, 0 query DB saat OFF).
+	// Dicek SEBELUM upload foto (hemat kuota). Reimburse tidak dicek.
 	if (mode === 'advance') {
-		const cfg = await readGateConfig('G_PC_EMP_LPJ');
-		const lpjTickets = await directusServerJson<{ data: any[] }>(
-			`/items/petty_cash_requests?limit=-1&fields=request_number,mode,status,advance_settlement_status,posted_at,approved_amount,amount` +
-				`&filter[requester_karyawan_id][_eq]=${karyawan.id}&filter[mode][_eq]=advance&filter[status][_eq]=posted` +
-				`&filter[_or][0][advance_settlement_status][_null]=true&filter[_or][1][advance_settlement_status][_in]=menunggu_lpj,revisi`
-		);
-		const emp = evaluateEmployeeLpj({ tickets: lpjTickets?.data || [], batasHari: fund.lpj_batas_hari, enforceFrom: cfg.enforceFrom });
-		if (emp.message) {
-			await logLpjGateDecision({
-				gate: 'G_PC_EMP_LPJ',
-				decision: cfg.mode === 'hard' ? 'block' : 'warn',
-				reason: emp.message,
-				recordId: 'baru',
-				email: user.email,
-				snapshot: { requester_karyawan_id: karyawan.id, channel: 'ess_lapangan' }
-			});
-			if (cfg.mode === 'hard') throw error(422, emp.message);
+		const authHeader = event.request.headers.get('authorization') || '';
+		if (isGateV2CoreEnabled() && authHeader) {
+			try {
+				const v2 = await evaluateGateV2Remote('petty_cash.spend', {
+					payload: { fund_id: fundId, requester_karyawan_id: karyawan.id, amount, mode },
+					authHeader,
+					dryRun: false
+				});
+				if (!v2.ok) throw error(422, formatGateV2BlockDetail(v2));
+			} catch (e: any) {
+				if (e?.status === 422) throw e;
+				throw error(503, e?.message || 'Tidak dapat menghubungi pemeriksa gate kas kecil.');
+			}
+		} else {
+			const cfg = await readGateConfig('G_PC_EMP_LPJ');
+			const lpjTickets = await directusServerJson<{ data: any[] }>(
+				`/items/petty_cash_requests?limit=-1&fields=request_number,mode,status,advance_settlement_status,posted_at,approved_amount,amount` +
+					`&filter[requester_karyawan_id][_eq]=${karyawan.id}&filter[mode][_eq]=advance&filter[status][_eq]=posted` +
+					`&filter[_or][0][advance_settlement_status][_null]=true&filter[_or][1][advance_settlement_status][_in]=menunggu_lpj,revisi`
+			);
+			const emp = evaluateEmployeeLpj({ tickets: lpjTickets?.data || [], batasHari: fund.lpj_batas_hari, enforceFrom: cfg.enforceFrom });
+			if (emp.message) {
+				await logLpjGateDecision({
+					gate: 'G_PC_EMP_LPJ',
+					decision: cfg.mode === 'hard' ? 'block' : 'warn',
+					reason: emp.message,
+					recordId: 'baru',
+					email: user.email,
+					snapshot: { requester_karyawan_id: karyawan.id, channel: 'ess_lapangan' }
+				});
+				if (cfg.mode === 'hard') throw error(422, emp.message);
+			}
 		}
 	}
 

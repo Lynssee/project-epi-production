@@ -17,6 +17,7 @@ import { createApprovalRequest } from './approvalSubmit';
 import { createMasterPengajuanEntry } from './masterPengajuanSubmit';
 import { getPatrolControlSettings } from './patrolControlSettings';
 import { resolveGateMode } from './gateDefinitionsMode';
+import { isGateV2CoreEnabled } from './gates/gateV2Client';
 
 const num = (v: any) => parseFloat(v || 0) || 0;
 
@@ -352,14 +353,13 @@ export async function createPengajuanLapangan({
 	const v = await validateKategoriPembelian({ kategoriKode: kategoriPembelian, projectId, hasAttachment: false, customFieldsData: customFieldsData || {} });
 	if (!v.valid) throw new Error(v.errors.join('; '));
 
-	// Fase 3 Kontrol Patroli — GATE.CHECKLIST.AREA_NOT_DONE. Melempar bila mode='hard'
-	// dan checklist area gagal; kalau 'soft' hanya menandai (lihat checklistGateStatus di bawah).
-	const checklistGateStatus = await checkChecklistAreaGate(areaId);
-	// Fase 3.3 — GATE.MAINTENANCE.P2H_NOT_DONE, dari equipment_id yang terdeteksi di v.equipmentId.
-	const p2hGateStatus = await checkP2hGate(v.equipmentId);
-	// Fase 3 — GATE.PATROL.MIN_COMPLIANCE & GATE.CHECKLIST.CRITICAL_OPEN.
-	const patrolGateStatus = await checkPatrolMinComplianceGate(areaId);
-	const criticalOpenGateStatus = await checkCriticalOpenGate(areaId);
+	// Fase 4 Gate v2: 4 gate patrol/checklist/P2H shadow legacy dilewati saat GATE_V2_CORE_MODE aktif
+	// (evaluasi pr.submit otoritatif dijalankan di server ERP dari route POST /api/procurement/pengajuan).
+	const coreV2 = isGateV2CoreEnabled();
+	const checklistGateStatus = coreV2 ? null : await checkChecklistAreaGate(areaId);
+	const p2hGateStatus = coreV2 ? null : await checkP2hGate(v.equipmentId);
+	const patrolGateStatus = coreV2 ? null : await checkPatrolMinComplianceGate(areaId);
+	const criticalOpenGateStatus = coreV2 ? null : await checkCriticalOpenGate(areaId);
 
 	// Idempotensi (B5/0.8): submit kedua dengan client_txn_id yang sama mengembalikan
 	// baris lama, bukan duplikat — pola sama dengan master_pengajuan.client_txn_id.

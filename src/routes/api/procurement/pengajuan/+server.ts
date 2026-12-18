@@ -11,6 +11,7 @@ import { createPengajuanLapangan } from '$lib/server/procurementSubmit';
 import { authorizeAtasNama } from '$lib/server/pengajuanAtasNama';
 import { notifyPemohonViaAdmin } from '$lib/server/atasNamaNotify';
 import { reportInventorySpecShadow } from '$lib/server/inventorySpecShadow';
+import { isGateV2CoreEnabled, evaluateGateV2Remote, formatGateV2BlockDetail } from '$lib/server/gates/gateV2Client';
 
 export async function POST(event: RequestEvent) {
 	const fbUser = await requireUser(event);
@@ -62,6 +63,38 @@ export async function POST(event: RequestEvent) {
 		atasNamaCtx = { pengisiKaryawanId: auth.pengisi!.id, alasan };
 	}
 
+	const coreV2 = isGateV2CoreEnabled();
+	const authHeader = event.request.headers.get('authorization') || '';
+	if (coreV2 && authHeader) {
+		const katUp = String(kategoriPembelian || '').trim().toUpperCase();
+		const hasSparepart =
+			katUp === 'INV-SPR' ||
+			katUp === 'MNT-BKL' ||
+			(items as any[]).some((it) => it?.is_sparepart === true || /sparepart/i.test(String(it?.kategori_item || '')));
+		try {
+			const v2 = await evaluateGateV2Remote('pr.submit', {
+				payload: {
+					_collection: 'pengajuan',
+					kategori_pembelian: kategoriPembelian || null,
+					work_order_id: workOrderId || null,
+					sparepart_untuk_stok: Boolean(body?.sparepartUntukStok ?? body?.sparepart_untuk_stok),
+					sparepart_stok_alasan: body?.sparepartStokAlasan ?? body?.sparepart_stok_alasan ?? null,
+					has_sparepart_item: hasSparepart,
+					project_id: projectId || null,
+					department,
+					items
+				},
+				authHeader,
+				overrideReason: body?.gateExceptionReason ?? body?.overrideReason ?? null,
+				dryRun: false
+			});
+			if (!v2.ok) throw error(422, formatGateV2BlockDetail(v2));
+		} catch (e: any) {
+			if (e?.status === 422) throw e;
+			throw error(503, e?.message || 'Tidak dapat menghubungi pemeriksa gate pengajuan pembelian.');
+		}
+	}
+
 	try {
 		const result = await createPengajuanLapangan({
 			requesterId: pemohon ? pemohon.karyawanId : karyawan?.id || null,
@@ -83,8 +116,8 @@ export async function POST(event: RequestEvent) {
 		});
 		// Atas Nama: beri tahu pemohon lewat admin (WA dari master karyawan + in-app). Best-effort.
 		if (atasNamaCtx && !result.reused) await notifyPemohonViaAdmin(event, 'pr', result.id);
-		// Inventory 360° — gate G_INV_SPEC_PURCHASE mode SHADOW (hanya dicatat di erp-epi, tidak menahan PR).
-		if (!result.reused) {
+		// Inventory 360° — gate G_INV_SPEC_PURCHASE shadow legacy (dilewati saat Gate v2 aktif).
+		if (!coreV2 && !result.reused) {
 			reportInventorySpecShadow({
 				kind: 'purchase',
 				collection: 'items/pengajuan',

@@ -16,6 +16,11 @@ export function isGateV2InvEnabled(): boolean {
 	return String(raw || 'on').trim().toLowerCase() !== 'off';
 }
 
+export function isGateV2CoreEnabled(): boolean {
+	const raw = env.GATE_V2_CORE_MODE ?? (typeof process !== 'undefined' ? process.env?.GATE_V2_CORE_MODE : undefined);
+	return String(raw || 'on').trim().toLowerCase() !== 'off';
+}
+
 export interface GateV2RemoteResult {
 	ok: boolean;
 	blocked: Array<{ rule_key: string; name?: string; message?: string; override_mode?: string; override_permission?: string | null }>;

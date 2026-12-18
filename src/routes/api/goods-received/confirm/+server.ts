@@ -25,6 +25,7 @@ import { listRangkapForSj, advanceRangkapStatus } from '$lib/server/rangkap';
 import { resolvePilotProjectIds, isPilotProject } from '$lib/server/inventorySettings';
 import { recordInspectionsForDocument } from '$lib/server/inventoryInspectionRecorder';
 import { reportInventorySpecShadow } from '$lib/server/inventorySpecShadow';
+import { isGateV2CoreEnabled } from '$lib/server/gates/gateV2Client';
 import type { GRCondition } from '$lib/constants/grCondition';
 import { buildSalahSpekLogPayload } from '$lib/server/goodsReceived/mismatchLog';
 
@@ -489,7 +490,9 @@ export const POST: RequestHandler = async (event) => {
 			...expenses.filter((e) => receivedExpenseIds.has(e.id)).map((e) => e.identitas_barang_id),
 			...hintItemIds
 		];
-		reportInventorySpecShadow({ kind: 'receive', collection: 'items/surat_jalan', recordId: suratJalanId, itemIds: masterIds as any[], userEmail: email });
+		if (!isGateV2CoreEnabled()) {
+			reportInventorySpecShadow({ kind: 'receive', collection: 'items/surat_jalan', recordId: suratJalanId, itemIds: masterIds as any[], userEmail: email });
+		}
 	} catch (e) {
 		console.error('[goods-received/confirm] rekaman checklist / relay gate gagal (GR sudah tersimpan):', e);
 	}
