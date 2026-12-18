@@ -26,6 +26,11 @@ import { evaluateFieldPLGatesWithDisiplin } from '$lib/server/gates/plDisiplinFi
 import { resolveFieldOverrideAllowed } from '$lib/server/gates/plFieldOverride';
 import { getKaryawanByFirebaseUid } from '$lib/server/approvalSubmit';
 import { evaluateLaporanHilirGates } from '$lib/server/gates/laporanHarianHilirGate';
+import {
+	isGateV2PlEnabled,
+	evaluateGateV2Remote,
+	mapGateV2ToFieldPrecheck
+} from '$lib/server/gates/gateV2Client';
 
 const num = (v: any) => parseFloat(v ?? 0) || 0;
 
@@ -101,8 +106,22 @@ export async function POST(event: RequestEvent) {
 			});
 		}
 
-		if (rows.length === 0) rows.push({ id: 0, project_id: projectId, qty: 0 });
 		if (!projectId && !budgetItemIds.length) throw new Error('projectId atau budgetItemIds wajib diisi');
+
+		// Fase 2.5 Gate v2: sinkronkan preview modal PL dengan penegakan submit Gate v2 (`pl.submit`).
+		// Set `GATE_V2_PL_MODE=off` untuk kembali ke evaluator legacy.
+		const authHeader = event.request.headers.get('authorization') || '';
+		if (isGateV2PlEnabled() && authHeader) {
+			const v2 = await evaluateGateV2Remote('pl.submit', {
+				payload: { project_id: projectId, budget_item_ids: budgetItemIds, items: rows },
+				authHeader,
+				overrideReason: body?.overrideReason ?? body?.override_reason ?? null,
+				dryRun: true
+			});
+			return json({ success: true, ...mapGateV2ToFieldPrecheck(v2, { overrideAllowed }) });
+		}
+
+		if (rows.length === 0) rows.push({ id: 0, project_id: projectId, qty: 0 });
 
 		// Gate lama + disiplin proyek (P2H alat & laporan harian) — berlaku untuk SEMUA pengaju (per proyek).
 		const out = await evaluateFieldPLGatesWithDisiplin(rows, directusServerJson, { overrideAllowed });
@@ -127,7 +146,8 @@ export async function POST(event: RequestEvent) {
 
 		return json({ success: true, ...out });
 	} catch (e: any) {
-		throw error(400, e?.message || 'Gagal pra-cek gate packing list');
+		const status = Number(e?.status) === 503 ? 503 : 400;
+		throw error(status, e?.message || 'Gagal pra-cek gate packing list');
 	}
 }
 

@@ -11,6 +11,11 @@ export function isGateV2PlEnabled(): boolean {
 	return String(raw || 'on').trim().toLowerCase() !== 'off';
 }
 
+export function isGateV2InvEnabled(): boolean {
+	const raw = env.GATE_V2_INV_MODE ?? (typeof process !== 'undefined' ? process.env?.GATE_V2_INV_MODE : undefined);
+	return String(raw || 'on').trim().toLowerCase() !== 'off';
+}
+
 export interface GateV2RemoteResult {
 	ok: boolean;
 	blocked: Array<{ rule_key: string; name?: string; message?: string; override_mode?: string; override_permission?: string | null }>;
@@ -98,5 +103,59 @@ export function formatGateV2BlockDetail(res: GateV2RemoteResult): string {
 		lines.push('(Sertakan alasan tertulis minimal 20 karakter untuk override.)');
 	}
 	return lines.join('\n');
+}
+
+/**
+ * Petakan hasil `evaluateGateV2Remote('pl.submit', { dryRun: true })` ke bentuk respons
+ * `/api/packing-list/gate-precheck` agar UI preview modal & form PL 100% sinkron dengan
+ * penegakan submit Gate v2 tanpa memanggil evaluator legacy.
+ */
+export function mapGateV2ToFieldPrecheck(
+	v2: GateV2RemoteResult,
+	{ overrideAllowed = false }: { overrideAllowed?: boolean } = {}
+) {
+	const gates: Array<Record<string, any>> = [];
+	const blocking: string[] = [];
+	const warnings: string[] = [];
+	const overridden: string[] = [];
+
+	for (const r of v2?.results || []) {
+		const status =
+			r?.status === 'pass' ? 'passed' : r?.status === 'fail' ? 'failed' : 'not_applicable';
+		const mode = r?.override_mode === 'reason' ? 'soft' : 'hard';
+		const isOverridden = status === 'failed' && r?.decision === 'override';
+		const isNeedsReason = status === 'failed' && r?.decision === 'needs_reason';
+		const isBlocking = status === 'failed' && (r?.decision === 'block' || isNeedsReason);
+		const isWarning = isOverridden || isNeedsReason;
+
+		gates.push({
+			gate_key: r?.rule_key,
+			label: r?.name || r?.rule_key,
+			mode,
+			severity: isBlocking ? 'WAJIB' : 'SEMI',
+			status,
+			message: r?.message || (status === 'passed' ? 'OK' : 'Tidak berlaku'),
+			blocking: isBlocking,
+			overridden: isOverridden,
+			override_mode: r?.override_mode || 'none',
+			override_permission: r?.override_permission || null
+		});
+
+		if (isBlocking && r?.rule_key) blocking.push(String(r.rule_key));
+		else if (isWarning && r?.rule_key) warnings.push(String(r.rule_key));
+		if (isOverridden && r?.rule_key) overridden.push(String(r.rule_key));
+	}
+
+	const status = blocking.length > 0 ? 'blocked' : warnings.length > 0 ? 'soft_warning' : 'passed';
+	return {
+		engine: 'gate_v2',
+		status,
+		gates,
+		blocking,
+		warnings,
+		overridden,
+		override_allowed: Boolean(overrideAllowed),
+		disiplin: []
+	};
 }
 

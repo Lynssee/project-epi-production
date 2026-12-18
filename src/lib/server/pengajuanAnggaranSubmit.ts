@@ -225,6 +225,7 @@ async function executeSubmitPa(
 		rekening_penerima_id: formData.rekening_penerima_id || null,
 		payment_method: formData.payment_method || 'Transfer',
 		nama_pengaju: formData.nama_pengaju || null,
+		...(Array.isArray(formData.manpower_rows) ? { manpower_rows: formData.manpower_rows } : {}),
 		eval_scope: 'blocking_only'
 	};
 
